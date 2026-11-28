@@ -25,7 +25,9 @@ function createMemoryStorage() {
 test('normalizes legacy settings to default بلس (plus-fast) while preserving plus-max and dark mode default', () => {
   const defaults = normalizeSettings({});
   assert.equal(defaults.darkMode, true);
+  assert.equal(defaults.smartCode, false);
   assert.equal(normalizeSettings({ darkMode: false }).darkMode, false);
+  assert.equal(normalizeSettings({ smartCode: true }).smartCode, true);
 
   const migrated = normalizeSettings({
     lang: 'ar',
@@ -216,3 +218,42 @@ test('prepareChatForFirestore produces rule-compliant UserChat payload without b
   assert.equal(normalizeSettings({ selectedModel: 'plus-fast' }).selectedModel, 'plus-fast');
   assert.equal(normalizeSettings({ selectedModel: 'plus-max' }).selectedModel, 'plus-max');
 });
+
+test('prepareChatForFirestore preserves compact mapMeta while stripping raw places catalogs', () => {
+  const prepared = prepareChatForFirestore(
+    {
+      id: 'chat-map-1',
+      title: 'أقرب مطعم',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [
+        {
+          id: 'm-map',
+          role: 'assistant',
+          content: 'إليك أقرب المطاعم القريبة من موقعك:',
+          createdAt: 1800,
+          mapData: {
+            query: 'أقرب مطعم',
+            intentType: 'nearby',
+            center: { lat: 24.7136, lng: 46.6753 },
+            userLocation: { lat: 24.713, lng: 46.675 },
+            places: [{ id: 'place-1', displayName: 'مطعم النخيل', formattedAddress: 'الرياض' }],
+            route: { distanceText: '2.1 km' }
+          }
+        }
+      ]
+    },
+    'uid-map-owner'
+  );
+
+  assert.equal(prepared.messages.length, 1);
+  assert.deepEqual(prepared.messages[0].mapMeta, {
+    query: 'أقرب مطعم',
+    intentType: 'nearby',
+    center: { lat: 24.7136, lng: 46.6753 },
+    userLocation: { lat: 24.713, lng: 46.675 }
+  });
+  assert.equal('places' in prepared.messages[0].mapMeta, false);
+  assert.equal('route' in prepared.messages[0].mapMeta, false);
+});
+

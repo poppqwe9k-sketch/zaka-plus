@@ -72,7 +72,6 @@ self.addEventListener('fetch', (event) => {
 
   if (
     url.pathname === '/manifest.json'
-    || url.pathname === '/manifest.webmanifest'
     || url.pathname.endsWith('.png')
     || url.pathname.endsWith('.ico')
     || url.pathname.endsWith('.svg')

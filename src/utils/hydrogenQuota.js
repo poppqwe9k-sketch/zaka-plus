@@ -178,3 +178,27 @@ export function getProfileHydrogenQuotaState(
     needsReset
   };
 }
+
+export function hasExhaustedDailyHydrogenAttempts({
+  usedCount = 0,
+  dailyLimit = DAILY_HYDROGEN_LIMIT
+} = {}) {
+  const safeLimit = Math.max(1, Math.floor(Number(dailyLimit) || DAILY_HYDROGEN_LIMIT));
+  const safeUsed = Math.max(0, Math.floor(Number(usedCount) || 0));
+  return safeUsed >= safeLimit;
+}
+
+export function shouldAutoSwitchHydrogenToLite({
+  selectedModel = '',
+  usedCount = 0,
+  dailyLimit = DAILY_HYDROGEN_LIMIT
+} = {}) {
+  const isHydrogenTier = selectedModel === MODEL_HYDROGEN
+    || selectedModel === 'plus-max'
+    || selectedModel === 'plus-plus';
+  if (!isHydrogenTier) {
+    return false;
+  }
+  return hasExhaustedDailyHydrogenAttempts({ usedCount, dailyLimit });
+}
+

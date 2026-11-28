@@ -1,5 +1,4 @@
 /* Enforce full-bleed Plus AI black-and-white logo across every UI placement. */
-.chat-app img[src="/logo.svg"],
 .chat-app img[src^="/logo.png"] {
   content: url('/logo.png?v=6');
   object-fit: cover;

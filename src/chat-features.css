@@ -501,7 +501,66 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 240px;
+  max-width: 220px;
+}
+
+.source-platform-tag {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(117, 103, 237, 0.14);
+  color: #6355d8;
+  flex: 0 0 auto;
+}
+
+.chat-dark .source-platform-tag {
+  background: rgba(139, 128, 255, 0.18);
+  color: #c2baff;
+}
+
+.source-platform-youtube {
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+}
+
+.chat-dark .source-platform-youtube {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+.source-platform-x {
+  background: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
+}
+
+.chat-dark .source-platform-x {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+
+.source-platform-tiktok,
+.source-platform-instagram {
+  background: rgba(236, 72, 153, 0.14);
+  color: #be185d;
+}
+
+.chat-dark .source-platform-tiktok,
+.chat-dark .source-platform-instagram {
+  background: rgba(236, 72, 153, 0.22);
+  color: #f9a8d4;
+}
+
+.source-platform-maps {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+.chat-dark .source-platform-maps {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
 }
 
 @media (max-width: 600px) {
@@ -514,6 +573,157 @@
     font-size: 10px;
   }
 }
+
+/* Structured Smart Code blocks inside assistant replies */
+.message-rich-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  white-space: normal;
+}
+
+.message-text-prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+
+.inline-code {
+  display: inline;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-hover);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  unicode-bidi: isolate;
+}
+
+.chat-dark .inline-code {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.code-block-card {
+  width: 100%;
+  max-width: 100%;
+  margin: 2px 0;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  overflow: hidden;
+  background: #f6f8fb;
+  text-align: left;
+}
+
+.chat-dark .code-block-card {
+  background: #0d111a;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.chat-dark .code-block-header {
+  border-bottom-color: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.code-block-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: lowercase;
+  color: var(--muted);
+}
+
+.code-block-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+
+.chat-dark .code-block-copy {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.code-block-copy:hover {
+  border-color: var(--text);
+  background: var(--surface-hover);
+}
+
+.code-block-copy.code-block-copy-done {
+  border-color: #16a34a;
+  color: #15803d;
+}
+
+.chat-dark .code-block-copy.code-block-copy-done {
+  border-color: #4ade80;
+  color: #86efac;
+}
+
+.code-block-copy svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.code-block-pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #17191f;
+  tab-size: 2;
+}
+
+.chat-dark .code-block-pre {
+  color: #e6edf7;
+}
+
+.code-block-pre code {
+  font-family: inherit;
+  white-space: pre;
+}
+
+@media (max-width: 600px) {
+  .code-block-pre {
+    padding: 10px 11px;
+    font-size: 12px;
+  }
+}
+
 
 
 

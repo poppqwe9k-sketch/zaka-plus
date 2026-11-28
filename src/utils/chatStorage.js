@@ -1,5 +1,6 @@
 import { DEFAULT_MODEL_TIER, normalizeModelTier } from '../shared/modelTiers.js';
 import { isSupportedLanguage } from '../i18n/translations.js';
+import { sanitizeMapMetaForStorage } from './mapsHelpers.js';
 
 export const LEGACY_STORAGE_KEY = 'zaka-plus-chat-v5';
 export const STORAGE_KEY = 'zaka-plus-chat-v6';
@@ -57,6 +58,7 @@ export function getDefaultSettings(lang = 'ar') {
     lang: isSupportedLanguage(lang) ? lang : 'ar',
     darkMode: true,
     deepThinking: false,
+    smartCode: false,
     selectedModel: DEFAULT_MODEL_TIER,
     systemInstruction: ''
   };
@@ -68,6 +70,7 @@ export function normalizeSettings(rawSettings = {}) {
     lang: isSupportedLanguage(rawSettings?.lang) ? rawSettings.lang : defaults.lang,
     darkMode: typeof rawSettings?.darkMode === 'boolean' ? rawSettings.darkMode : defaults.darkMode,
     deepThinking: Boolean(rawSettings?.deepThinking),
+    smartCode: Boolean(rawSettings?.smartCode),
     selectedModel: normalizeModelTier(rawSettings?.selectedModel),
     systemInstruction: typeof rawSettings?.systemInstruction === 'string'
       ? rawSettings.systemInstruction
@@ -235,6 +238,11 @@ function sanitizeMessageForFirestore(msg) {
   const safeSources = sanitizeSourcesForFirestore(msg.sources);
   if (safeSources) {
     clean.sources = safeSources;
+  }
+
+  const safeMapMeta = sanitizeMapMetaForStorage(msg.mapMeta || msg.mapData);
+  if (safeMapMeta) {
+    clean.mapMeta = safeMapMeta;
   }
 
   return clean;

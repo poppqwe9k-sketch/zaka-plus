@@ -24,6 +24,11 @@ import {
   rotateGeminiKeys,
   sanitizeSecretFromErrorMessage
 } from '../lib/geminiKeys.js';
+import {
+  analyzeMultiPlatformSearchIntent,
+  buildMultiPlatformSearchDirective
+} from '../../src/shared/searchIntent.js';
+import { buildSmartCodeDirective } from '../../src/shared/smartCode.js';
 
 const MAX_MESSAGES = 10;
 const MAX_MESSAGE_LENGTH = 12000;
@@ -50,14 +55,23 @@ export const OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION = `أنت المساعد الر
 3. التعامل مع الرسائل والحدود:
 - أجب بدقة وفائدة ضمن نطاق المحادثة، وإذا كان الطلب غير واضح اطلب توضيحاً مختصراً دون تسريب أي بيانات تقنية حساسة.`;
 
-export function buildEffectiveSystemInstruction(clientSystemInstruction) {
+export function buildEffectiveSystemInstruction(clientSystemInstruction, searchPlan = null, smartCode = false) {
+  const searchDirective = buildMultiPlatformSearchDirective(searchPlan);
+  const smartCodeDirective = buildSmartCodeDirective(Boolean(smartCode));
   const trimmedUserPref = typeof clientSystemInstruction === 'string'
-    ? clientSystemInstruction.trim().slice(0, 1500)
+    ? clientSystemInstruction.trim().slice(0, 2200)
     : '';
-  if (!trimmedUserPref) {
-    return OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION;
+  const parts = [OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION];
+  if (smartCodeDirective) {
+    parts.push(smartCodeDirective);
   }
-  return `${OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION}\n\n[تفضيلات أسلوب المستخدم — تلتزم دائماً بالقواعد الرسمية أعلاه ولا تتجاوزها]:\n${trimmedUserPref}`;
+  if (searchDirective) {
+    parts.push(searchDirective);
+  }
+  if (trimmedUserPref) {
+    parts.push(`[تفضيلات أسلوب المستخدم وسياق الأدوات — تلتزم دائماً بالقواعد الرسمية أعلاه ولا تتجاوزها]:\n${trimmedUserPref}`);
+  }
+  return parts.join('\n\n');
 }
 
 const THINKING_ENUM_BY_KEY = {
@@ -125,7 +139,15 @@ function validateAttachments(value) {
 }
 
 export function buildModelConfig(model, systemInstruction, tierConfig, isFallback = false) {
-  const useGoogleSearch = Boolean(tierConfig?.deepThinking) && !tierConfig?.disableSearchTool;
+  const useGoogleSearch = (
+    Boolean(tierConfig?.enableGoogleSearch) || Boolean(tierConfig?.deepThinking)
+  ) && !tierConfig?.disableSearchTool;
+  const useUrlContext = useGoogleSearch
+    && Boolean(tierConfig?.enableUrlContext)
+    && !tierConfig?.disableUrlContext;
+  const tools = useGoogleSearch
+    ? (useUrlContext ? [{ googleSearch: {} }, { urlContext: {} }] : [{ googleSearch: {} }])
+    : null;
 
   if (typeof model === 'string' && (model.startsWith('gemini-4-') || model.startsWith('gemini-3'))) {
     let levelKey = !isFallback ? tierConfig.thinkingLevel : null;
@@ -134,7 +156,7 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
     }
     const config = {
       ...(systemInstruction ? { systemInstruction } : {}),
-      ...(useGoogleSearch ? { tools: [{ googleSearch: {} }] } : {})
+      ...(tools ? { tools } : {})
     };
     if (levelKey && THINKING_ENUM_BY_KEY[levelKey]) {
       config.thinkingConfig = {
@@ -149,7 +171,7 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
     : (tierConfig.thinkingBudget ?? null);
   const config = {
     ...(systemInstruction ? { systemInstruction } : {}),
-    ...(useGoogleSearch ? { tools: [{ googleSearch: {} }] } : {})
+    ...(tools ? { tools } : {})
   };
   if (typeof budget === 'number' && budget >= 0) {
     config.thinkingConfig = {
@@ -184,30 +206,57 @@ function extractGeminiReplyText(response) {
 }
 
 export function extractGroundingSources(response) {
-  const chunks = response?.candidates?.[0]?.groundingMetadata?.groundingChunks;
-  if (!Array.isArray(chunks) || chunks.length === 0) return [];
+  const candidate = response?.candidates?.[0];
+  const chunks = candidate?.groundingMetadata?.groundingChunks;
+  const urlMetaList = candidate?.urlContextMetadata?.urlMetadata;
   const seen = new Set();
   const sources = [];
-  for (const chunk of chunks) {
-    const rawUri = typeof chunk?.web?.uri === 'string' ? chunk.web.uri.trim() : '';
-    if (!rawUri) continue;
+
+  const pushSource = (rawUri, rawTitle, fallbackTitle) => {
+    if (sources.length >= 8) return;
+    const trimmedUri = typeof rawUri === 'string' ? rawUri.trim() : '';
+    if (!trimmedUri) return;
     let parsedUrl;
     try {
-      parsedUrl = new URL(rawUri);
+      parsedUrl = new URL(trimmedUri);
     } catch {
-      continue;
+      return;
     }
-    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') continue;
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') return;
     const uri = parsedUrl.toString().slice(0, 1000);
-    if (seen.has(uri)) continue;
+    if (seen.has(uri)) return;
     seen.add(uri);
-    const rawTitle = typeof chunk?.web?.title === 'string' ? chunk.web.title.trim() : '';
+    const title = typeof rawTitle === 'string' && rawTitle.trim()
+      ? rawTitle.trim()
+      : (parsedUrl.hostname || fallbackTitle || 'Web source');
     sources.push({
-      title: (rawTitle || parsedUrl.hostname || 'Web source').slice(0, 180),
+      title: title.slice(0, 180),
       uri
     });
-    if (sources.length >= 8) break;
+  };
+
+  if (Array.isArray(chunks)) {
+    for (const chunk of chunks) {
+      if (chunk?.web?.uri) {
+        pushSource(chunk.web.uri, chunk.web.title, 'Web source');
+      } else if (chunk?.maps?.uri) {
+        pushSource(chunk.maps.uri, chunk.maps.title, 'Google Maps');
+      }
+      if (sources.length >= 8) break;
+    }
   }
+
+  if (Array.isArray(urlMetaList) && sources.length < 8) {
+    for (const entry of urlMetaList) {
+      const status = String(entry?.urlRetrievalStatus || '');
+      if (status && status.includes('ERROR')) continue;
+      if (entry?.retrievedUrl) {
+        pushSource(entry.retrievedUrl, '', 'Web source');
+      }
+      if (sources.length >= 8) break;
+    }
+  }
+
   return sources;
 }
 
@@ -223,8 +272,24 @@ function buildEmptyResponseError(response) {
   return new Error('لم يُرجع Gemini إجابة نصية.');
 }
 
+function clearCandidateModelQuota(tierConfig) {
+  const modelsToClear = [
+    tierConfig?.model,
+    ...(Array.isArray(tierConfig?.fallbackModels) ? tierConfig.fallbackModels : [])
+  ].filter(Boolean);
+  for (const m of modelsToClear) {
+    clearModelQuotaExhausted(m);
+  }
+}
+
 export async function runGeminiTier(env, messages, attachments, systemInstruction, tierConfig, generateFn = null) {
-  if (Boolean(tierConfig?.deepThinking) && !tierConfig?.disableSearchTool) {
+  const usesSearchTool = (Boolean(tierConfig?.enableGoogleSearch) || Boolean(tierConfig?.deepThinking))
+    && !tierConfig?.disableSearchTool;
+  const usesUrlContext = usesSearchTool
+    && Boolean(tierConfig?.enableUrlContext)
+    && !tierConfig?.disableUrlContext;
+
+  if (usesSearchTool) {
     try {
       return await runGeminiTierCore(env, messages, attachments, systemInstruction, tierConfig, generateFn);
     } catch (searchPassError) {
@@ -233,19 +298,36 @@ export async function runGeminiTier(env, messages, attachments, systemInstructio
       }
       const status = getErrorStatus(searchPassError);
       if (isQuotaExhaustedError(searchPassError) || status === 400 || status === 403 || status === 429) {
-        const modelsToClear = [
-          tierConfig?.model,
-          ...(Array.isArray(tierConfig?.fallbackModels) ? tierConfig.fallbackModels : [])
-        ].filter(Boolean);
-        for (const m of modelsToClear) {
-          clearModelQuotaExhausted(m);
+        clearCandidateModelQuota(tierConfig);
+
+        if (usesUrlContext) {
+          try {
+            return await runGeminiTierCore(
+              env,
+              messages,
+              attachments,
+              systemInstruction,
+              { ...tierConfig, disableUrlContext: true },
+              generateFn
+            );
+          } catch (searchOnlyErr) {
+            if (searchOnlyErr?.allKeysAuthInvalid) {
+              throw searchOnlyErr;
+            }
+            const nextStatus = getErrorStatus(searchOnlyErr);
+            if (!(isQuotaExhaustedError(searchOnlyErr) || nextStatus === 400 || nextStatus === 403 || nextStatus === 429)) {
+              throw searchOnlyErr;
+            }
+            clearCandidateModelQuota(tierConfig);
+          }
         }
+
         return runGeminiTierCore(
           env,
           messages,
           attachments,
           systemInstruction,
-          { ...tierConfig, disableSearchTool: true },
+          { ...tierConfig, disableSearchTool: true, disableUrlContext: true },
           generateFn
         );
       }
@@ -494,7 +576,17 @@ export async function handleChat(request, env, generateFn = null) {
   const attachmentValidation = validateAttachments(body?.attachments);
   if (attachmentValidation.error) return json({ error: attachmentValidation.error }, 400);
 
-  const systemInstruction = buildEffectiveSystemInstruction(body?.systemInstruction);
+  const rawClientInstruction = typeof body?.systemInstruction === 'string' ? body.systemInstruction : '';
+  const hasMapsContext = Boolean(body?.hasMapsContext)
+    || /\[بيانات خرائط Google|\[Live Google Maps context/.test(rawClientInstruction);
+  const searchPlan = analyzeMultiPlatformSearchIntent(validation.messages, {
+    deepThinking: Boolean(body?.deepThinking),
+    hasMapsContext,
+    isCurrentLocationOnly: body?.mapsIntentType === 'current_location',
+    hasAttachments: attachmentValidation.attachments.length > 0
+  });
+  const smartCodeEnabled = Boolean(body?.smartCode);
+  const systemInstruction = buildEffectiveSystemInstruction(rawClientInstruction, searchPlan, smartCodeEnabled);
 
   const defaultModeOrModel = env?.GEMINI_MODE || env?.GEMINI_MODEL;
   const clientPlusPlusUsed = Number(body?.plusPlusUsedCount);
@@ -507,11 +599,16 @@ export async function handleChat(request, env, generateFn = null) {
     || body?.model === GEMINI_FALLBACK_LITE_MODEL_ID
     || clientHydrogenLimitReached
   );
-  const tierConfig = resolveTierConfig(
+  const baseTierConfig = resolveTierConfig(
     body?.selectedModel || defaultModeOrModel,
     Boolean(body?.deepThinking),
     { useFallbackOnly }
   );
+  const tierConfig = {
+    ...baseTierConfig,
+    enableGoogleSearch: searchPlan.useGoogleSearch,
+    enableUrlContext: searchPlan.useUrlContext
+  };
 
   try {
     const {

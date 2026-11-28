@@ -221,3 +221,39 @@ test('resolves Firestore users/{uid} hydrogenUsedCount & hydrogenQuotaDate and r
     needsReset: true
   });
 });
+
+test('keeps gemini-4-hydrogen selected until user genuinely completes all 3 successful daily attempts', async () => {
+  const { hasExhaustedDailyHydrogenAttempts, shouldAutoSwitchHydrogenToLite } = await import('./hydrogenQuota.js');
+
+  assert.equal(hasExhaustedDailyHydrogenAttempts({ usedCount: 0, dailyLimit: 3 }), false);
+  assert.equal(hasExhaustedDailyHydrogenAttempts({ usedCount: 1, dailyLimit: 3 }), false);
+  assert.equal(hasExhaustedDailyHydrogenAttempts({ usedCount: 2, dailyLimit: 3 }), false);
+  assert.equal(hasExhaustedDailyHydrogenAttempts({ usedCount: 3, dailyLimit: 3 }), true);
+
+  // Stays selected at 0, 1, 2 used attempts
+  for (const usedCount of [0, 1, 2]) {
+    assert.equal(
+      shouldAutoSwitchHydrogenToLite({ selectedModel: MODEL_HYDROGEN, usedCount, dailyLimit: 3 }),
+      false
+    );
+    assert.equal(
+      shouldAutoSwitchHydrogenToLite({ selectedModel: 'plus-max', usedCount, dailyLimit: 3 }),
+      false
+    );
+  }
+
+  // Only switches once usedCount >= 3 (or upgraded user's dailyLimit)
+  assert.equal(
+    shouldAutoSwitchHydrogenToLite({ selectedModel: MODEL_HYDROGEN, usedCount: 3, dailyLimit: 3 }),
+    true
+  );
+  assert.equal(
+    shouldAutoSwitchHydrogenToLite({ selectedModel: 'plus-max', usedCount: 3, dailyLimit: 25 }),
+    false
+  );
+  assert.equal(
+    shouldAutoSwitchHydrogenToLite({ selectedModel: 'plus-max', usedCount: 25, dailyLimit: 25 }),
+    true
+  );
+});
+

@@ -159,7 +159,7 @@
 .message-user .message-bubble { border-color: transparent; border-start-end-radius: 5px; background: var(--surface-hover); }
 .message-assistant .message-bubble { border-start-start-radius: 5px; }
 .message-author { margin-bottom: 5px; color: var(--muted); font-size: 11px; font-weight: 700; }
-.message-text { white-space: pre-wrap; }
+.message-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .message-attachments img { width: min(220px, 55vw); max-height: 220px; object-fit: cover; border: 1px solid var(--line); border-radius: 12px; }
 .attachment-file-label { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: var(--surface-hover); }
@@ -272,6 +272,10 @@
   .message-composer { gap: 6px; padding: 6px 8px; border-radius: 16px; }
   .message-input { min-height: 38px; font-size: 16px; }
   .send-button, .attach-button { width: 38px; height: 38px; flex-basis: 38px; }
+  .composer-tools-bottom { gap: 6px; }
+  .deep-thinking-button { min-height: 31px; padding: 0 10px; gap: 5px; white-space: nowrap; }
+  .deep-thinking-button svg { width: 14px; height: 14px; }
+  .deep-thinking-button span { font-size: 12px; }
   .composer-disclaimer { font-size: 9px; margin-top: 5px; }
   .typing-bubble { min-width: 120px; }
 }

@@ -742,4 +742,129 @@ test('returns clear Arabic error without exposing env names when all Worker API 
   assert.equal(/GEMINI_KEY|GEMINI_KEYS/i.test(body.error), false);
 });
 
+test('automatically enables multi-platform Google Search for YouTube, social, and web queries even when deepThinking is false', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const prompts = [
+    { text: 'رشح لي فيديو يوتيوب يشرح برمجة بايثون', expectedHint: 'YouTube' },
+    { text: 'شنو ترند تويتر وتيك توك اليوم؟', expectedHint: 'Twitter/X' },
+    { text: 'كم سعر الذهب اليوم في السوق؟', expectedHint: 'جوجل' }
+  ];
+
+  for (const item of prompts) {
+    let capturedConfig = null;
+    const req = new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: item.text }],
+        selectedModel: 'plus-fast',
+        deepThinking: false
+      })
+    });
+
+    const res = await onRequestPost({
+      request: req,
+      env: { GEMINI_KEY_1: 'k1' },
+      generateFn: async ({ config }) => {
+        capturedConfig = config;
+        return {
+          text: 'نتائج محدثة من البحث.',
+          candidates: [
+            {
+              groundingMetadata: {
+                groundingChunks: [
+                  { web: { uri: 'https://www.youtube.com/watch?v=abc123', title: 'YouTube Tutorial' } },
+                  { maps: { uri: 'https://maps.google.com/?cid=999', title: 'Baghdad Cafe' } }
+                ]
+              }
+            }
+          ]
+        };
+      }
+    });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(capturedConfig.tools, [{ googleSearch: {} }]);
+    assert.ok(capturedConfig.systemInstruction.includes(item.expectedHint));
+    const body = await res.json();
+    assert.equal(body.sources.length, 2);
+    assert.equal(body.sources[0].uri, 'https://www.youtube.com/watch?v=abc123');
+    assert.equal(body.sources[1].title, 'Baghdad Cafe');
+  }
+});
+
+test('enables urlContext alongside googleSearch when URLs are included and falls back cleanly to googleSearch if urlContext fails', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const toolCalls = [];
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'لخص محتوى هذا الرابط https://example.com/article' }],
+      selectedModel: 'plus-max'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ config }) => {
+      toolCalls.push(config.tools);
+      if (config.tools?.some((tool) => 'urlContext' in tool)) {
+        const err = new Error('urlContext not supported for this request');
+        err.status = 400;
+        throw err;
+      }
+      return {
+        text: 'ملخص المحتوى من البحث.',
+        candidates: [
+          {
+            groundingMetadata: {
+              groundingChunks: [
+                { web: { uri: 'https://example.com/article', title: 'Example Article' } }
+              ]
+            }
+          }
+        ]
+      };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.reply, 'ملخص المحتوى من البحث.');
+  assert.deepEqual(toolCalls[0], [{ googleSearch: {} }, { urlContext: {} }]);
+  assert.deepEqual(toolCalls[toolCalls.length - 1], [{ googleSearch: {} }]);
+  assert.equal(body.sources[0].uri, 'https://example.com/article');
+});
+
+test('injects expert software engineer instructions when smartCode is enabled while keeping official security rules first', async () => {
+  let capturedConfig = null;
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'اكتب لي API بسيط لإدارة المهام' }],
+      smartCode: true
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ config }) => {
+      capturedConfig = config;
+      return { text: '```js\nconsole.log("ok");\n```' };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(capturedConfig.systemInstruction.startsWith(OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION), true);
+  assert.match(capturedConfig.systemInstruction, /وضع كود ذكي — مهندس برمجيات خبير/);
+  assert.match(capturedConfig.systemInstruction, /دون أي اختصارات أو فراغات ناقصة/);
+});
 

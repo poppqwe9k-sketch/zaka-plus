@@ -34,6 +34,7 @@ test('returns full localized UI copy for all 40 languages', () => {
     'welcomeTitle',
     'deepThinking',
     'imageMode',
+    'smartCode',
     'placeholder',
     'send',
     'downloadImage',

@@ -9,6 +9,7 @@ import './auth-admin.css';
 import './voice-call.css';
 import './maps.css';
 import { getRedirectResult, onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
+import { APIProvider, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { auth } from './firebase.js';
 import { enableChatAutoScroll, scrollToBottom } from './chat-scroll.js';
 import {
@@ -19,10 +20,11 @@ import {
   SUPER_MODEL_TIER,
   normalizeModelTier
 } from './shared/modelTiers.js';
+import { classifySourcePlatform } from './shared/searchIntent.js';
 import AuthModal from './components/AuthModal.jsx';
 import AdminPanelModal from './components/AdminPanelModal.jsx';
-import GoogleMapsModal from './components/GoogleMapsModal.jsx';
-import HydrogenQuotaBar from './components/HydrogenQuotaBar.jsx';
+import InlineChatMapCard from './components/InlineChatMapCard.jsx';
+import MessageContent from './components/MessageContent.jsx';
 import VoiceCallModal from './components/VoiceCallModal.jsx';
 import VoiceWaveCanvas from './components/VoiceWaveCanvas.jsx';
 import {
@@ -74,22 +76,21 @@ import {
   loadCreditsState,
   normalizeCreditsState,
   saveCreditsState,
-  shouldDeductCreditForReply,
-  shouldUseFallbackLiteModel
+  shouldDeductCreditForReply
 } from './utils/credits.js';
 import {
   DAILY_HYDROGEN_LIMIT,
   doesHydrogenQuotaNeedReset,
-  exhaustHydrogenQuotaToday,
   getHydrogenUsedToday,
   getLocalCalendarDateString,
   getProfileHydrogenQuotaState,
+  hasExhaustedDailyHydrogenAttempts,
   incrementHydrogenUsedToday,
   reconcileCreditsWithHydrogenQuota,
+  shouldAutoSwitchHydrogenToLite,
   shouldDeductHydrogenAttempt
 } from './utils/hydrogenQuota.js';
 import {
-  clampCredits,
   clampDailyLimit,
   isAdminEmailUnverified,
   isAdminUser,
@@ -106,7 +107,6 @@ import {
   deleteUserChatInFirestore,
   fetchAdminDashboardData,
   recordModelUsageInFirestore,
-  renewExpiredCycleInFirestore,
   subscribeAdminDashboardData,
   subscribeUserChats,
   subscribeUserProfile,
@@ -121,7 +121,28 @@ import {
 } from './utils/pacificTime.js';
 import { buildSharePayload, shareOrCopyApp } from './utils/shareApp.js';
 import { buildVoiceSystemInstruction } from './utils/voiceCall.js';
-import { GMP_QUOTA_DOCS_URL, buildPlaceChatPrompt } from './utils/mapsHelpers.js';
+import {
+  DEFAULT_MAP_CENTER,
+  GMP_QUOTA_DOCS_URL,
+  buildMapsGroundingPromptContext,
+  detectLocationOrPlaceIntent,
+  formatRouteMetrics,
+  isMapsQuotaError,
+  normalizeGooglePlace,
+  sanitizeMapMetaForStorage,
+  toLatLngLiteral
+} from './utils/mapsHelpers.js';
+
+const INCHAT_MAP_LIBRARIES = ['places', 'marker', 'routes'];
+
+function MapsLibraryBridge({ onReady }) {
+  const placesLib = useMapsLibrary('places');
+  const routesLib = useMapsLibrary('routes');
+  useEffect(() => {
+    onReady({ placesLib, routesLib });
+  }, [placesLib, routesLib, onReady]);
+  return null;
+}
 
 const MAX_ATTACHMENT_BYTES = 7 * 1024 * 1024;
 const MAX_ATTACHMENTS = 4;
@@ -221,23 +242,6 @@ function DownloadIcon() {
   );
 }
 
-function MicIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="9" y="2" width="6" height="12" rx="3" />
-      <path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" />
-    </svg>
-  );
-}
-
-function StopMicIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 function ShareIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -333,21 +337,22 @@ function ImageCreateIcon() {
   );
 }
 
+function SmartCodeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M8 9l-4 3 4 3" />
+      <path d="M16 9l4 3-4 3" />
+      <path d="M13.5 6.5l-3 11" />
+    </svg>
+  );
+}
+
 function ExternalLinkIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M14 5h5v5" />
       <path d="M10 14L19 5" />
       <path d="M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5" />
-    </svg>
-  );
-}
-
-function MapPinIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 21s-6-5.35-6-10a6 6 0 1 1 12 0c0 4.65-6 10-6 10z" />
-      <circle cx="12" cy="11" r="2.2" />
     </svg>
   );
 }
@@ -401,9 +406,6 @@ export default function App() {
   const [credits, setCredits] = useState(() =>
     reconcileCreditsWithHydrogenQuota(loadCreditsState())
   );
-  const [creditsExhaustedHighlight, setCreditsExhaustedHighlight] = useState(false);
-  const [autoSwitchedToLite, setAutoSwitchedToLite] = useState(false);
-  const [quotaNoticeDismissed, setQuotaNoticeDismissed] = useState(false);
   const [globalCapacityExhausted, setGlobalCapacityExhausted] = useState(false);
   const [dailyQuota, setDailyQuota] = useState(() => {
     const saved = loadDailyQuotaState(undefined, QUOTA_STORAGE_KEY);
@@ -435,12 +437,12 @@ export default function App() {
   const [sendingVerification, setSendingVerification] = useState(false);
   const [voiceCallOpen, setVoiceCallOpen] = useState(false);
   const [voiceCallPhase, setVoiceCallPhase] = useState('idle');
-  const [mapsModalOpen, setMapsModalOpen] = useState(false);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [mapsApiKey, setMapsApiKey] = useState(() =>
     (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim()
   );
-  const [mapsConfigLoading, setMapsConfigLoading] = useState(false);
+  const mapsLibsRef = useRef({ placesLib: null, routesLib: null });
+  const mapsLibsWaitersRef = useRef([]);
   const shareTimerRef = useRef(null);
   const voiceCallRef = useRef(null);
   const callLogoRef = useRef(null);
@@ -510,27 +512,68 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!mapsModalOpen || mapsApiKey) return undefined;
-    let cancelled = false;
-    setMapsConfigLoading(true);
-    fetch('/api/maps-config', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((payload) => {
-        if (cancelled) return;
-        const serverKey = typeof payload?.apiKey === 'string' ? payload.apiKey.trim() : '';
-        if (serverKey) {
-          setMapsApiKey(serverKey);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setMapsConfigLoading(false);
-      });
-    return () => {
-      cancelled = true;
+  const handleMapsLibrariesReady = useCallback((libs) => {
+    mapsLibsRef.current = {
+      placesLib: libs?.placesLib || mapsLibsRef.current.placesLib,
+      routesLib: libs?.routesLib || mapsLibsRef.current.routesLib
     };
-  }, [mapsModalOpen, mapsApiKey]);
+    if (mapsLibsRef.current.placesLib) {
+      const waiters = mapsLibsWaitersRef.current.splice(0);
+      for (const resolve of waiters) {
+        resolve(mapsLibsRef.current);
+      }
+    }
+  }, []);
+
+  const ensureMapsApiKey = useCallback(async () => {
+    if (mapsApiKey) return mapsApiKey;
+    try {
+      const res = await fetch('/api/maps-config', { cache: 'no-store' });
+      const payload = res.ok ? await res.json() : null;
+      const serverKey = typeof payload?.apiKey === 'string' ? payload.apiKey.trim() : '';
+      if (serverKey) {
+        setMapsApiKey(serverKey);
+        return serverKey;
+      }
+    } catch {
+      // Ignore config fetch failure gracefully.
+    }
+    return '';
+  }, [mapsApiKey]);
+
+  const ensureMapsLibraries = useCallback(async () => {
+    const key = await ensureMapsApiKey();
+    if (!key) return null;
+    if (mapsLibsRef.current.placesLib) {
+      return mapsLibsRef.current;
+    }
+    if (typeof window !== 'undefined' && window.google?.maps?.importLibrary) {
+      try {
+        const [placesLib, routesLib] = await Promise.all([
+          window.google.maps.importLibrary('places'),
+          window.google.maps.importLibrary('routes')
+        ]);
+        mapsLibsRef.current = { placesLib, routesLib };
+        return mapsLibsRef.current;
+      } catch {
+        // Fall through to bridge waiter.
+      }
+    }
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => resolve(mapsLibsRef.current), 6000);
+      mapsLibsWaitersRef.current.push((libs) => {
+        window.clearTimeout(timer);
+        resolve(libs);
+      });
+    });
+  }, [ensureMapsApiKey]);
+
+  useEffect(() => {
+    const hasMapInChat = messages.some((m) => Boolean(m?.mapData || m?.mapMeta));
+    if (hasMapInChat && !mapsApiKey) {
+      ensureMapsApiKey();
+    }
+  }, [messages, mapsApiKey, ensureMapsApiKey]);
 
   useEffect(() => {
     document.documentElement.lang = langMeta.code;
@@ -562,7 +605,7 @@ export default function App() {
 
   const activeHydrogenQuota = useMemo(() => {
     const todayKey = getLocalCalendarDateString();
-    const limit = clampDailyLimit(userProfile?.dailyLimit || credits.dailyLimit);
+    const limit = clampDailyLimit(userProfile?.dailyLimit || DAILY_HYDROGEN_LIMIT);
     if (currentUser?.uid && userProfile) {
       return getProfileHydrogenQuotaState(userProfile, todayKey, limit);
     }
@@ -575,15 +618,21 @@ export default function App() {
       quotaDate: todayKey,
       needsReset: false
     };
-  }, [currentUser?.uid, userProfile, credits.dailyLimit, credits.remaining]);
+  }, [currentUser?.uid, userProfile]);
 
   useEffect(() => {
-    if (activeHydrogenQuota.remaining <= 0 && activeModelTier !== FAST_MODEL_TIER) {
+    const canEnforceProfileQuota = !currentUser?.uid || Boolean(userProfile);
+    if (!canEnforceProfileQuota) return;
+    if (
+      shouldAutoSwitchHydrogenToLite({
+        selectedModel: activeModelTier,
+        usedCount: activeHydrogenQuota.used,
+        dailyLimit: activeHydrogenQuota.limit
+      })
+    ) {
       setSettings((prev) => normalizeSettings({ ...prev, selectedModel: FAST_MODEL_TIER }));
-      setAutoSwitchedToLite(true);
-      setQuotaNoticeDismissed(false);
     }
-  }, [activeHydrogenQuota.remaining, activeModelTier]);
+  }, [currentUser?.uid, userProfile, activeHydrogenQuota.used, activeHydrogenQuota.limit, activeModelTier]);
 
   useEffect(() => {
     if (!renamingChatId) return;
@@ -668,7 +717,6 @@ export default function App() {
         setHistoryQuery('');
         setError('');
         setIsSending(false);
-        setCreditsExhaustedHighlight(false);
         setVerificationStatus('');
       }
       knownRemoteChatIdsRef.current = new Set();
@@ -738,9 +786,6 @@ export default function App() {
         };
         setCredits(synced);
         saveCreditsState(synced, cachedKey);
-        if (pq.remaining > 0) {
-          setAutoSwitchedToLite(false);
-        }
       }
 
       unsubProfile = subscribeUserProfile(
@@ -782,9 +827,6 @@ export default function App() {
           };
           setCredits(synced);
           saveCreditsState(synced, cachedKey);
-          if (pq.remaining > 0) {
-            setAutoSwitchedToLite(false);
-          }
         },
         (subErr) => {
           console.error('User profile subscription error:', subErr);
@@ -1003,7 +1045,6 @@ export default function App() {
               quotaSyncInFlightRef.current = false;
             });
         }
-        setAutoSwitchedToLite(false);
         return {
           ...normalizeCreditsState(prev, today, now, limit),
           remaining: limit,
@@ -1030,7 +1071,6 @@ export default function App() {
                 quotaSyncInFlightRef.current = false;
               });
           }
-          setAutoSwitchedToLite(false);
           return {
             ...normalizeCreditsState(prev, today, now, limit),
             remaining: limit,
@@ -1244,7 +1284,6 @@ export default function App() {
   function handleNewChat() {
     setActiveChatId(null);
     setError('');
-    setCreditsExhaustedHighlight(false);
     setSidebarOpen(false);
   }
 
@@ -1280,7 +1319,6 @@ export default function App() {
       setHistoryQuery('');
       setRenamingChatId(null);
       setRenamingTitle('');
-      setCreditsExhaustedHighlight(false);
       knownRemoteChatIdsRef.current = new Set();
       deletedChatIdsRef.current = new Set();
       setAdminModalOpen(false);
@@ -1490,12 +1528,11 @@ export default function App() {
       setCredits(currentCredits);
     }
 
-    const useFallbackMode = shouldUseFallbackLiteModel({
-      creditsRemaining: currentCredits.remaining,
-      globalCapacityExhausted,
-      wantsImage: false,
-      selectedModel: activeModelTier
+    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
+      usedCount: currentHydrogenUsed,
+      dailyLimit: userLimit
     });
+    const useFallbackMode = activeModelTier === FAST_MODEL_TIER || hydrogenExhausted;
 
     const userText = trimmed || '📎';
     const now = Date.now();
@@ -1560,13 +1597,133 @@ export default function App() {
         return { replyText: '' };
       }
 
-      if (useFallbackMode && activeModelTier !== FAST_MODEL_TIER) {
+      if (hydrogenExhausted && activeModelTier !== FAST_MODEL_TIER) {
         updateSetting('selectedModel', FAST_MODEL_TIER);
-        setAutoSwitchedToLite(true);
-        setQuotaNoticeDismissed(false);
       }
 
-      const systemText = extraSystemInstruction || settings.systemInstruction.trim();
+      // Automatic Google Maps & Places resolution inside chat when user asks about location/places
+      let inlineMapData = null;
+      let mapsGroundingNote = '';
+      const mapsIntent = detectLocationOrPlaceIntent(trimmed);
+      if (mapsIntent.isMapsQuery) {
+        let userLocation = null;
+        let locationDenied = false;
+
+        if (mapsIntent.needsGeolocation && typeof navigator !== 'undefined' && navigator.geolocation) {
+          try {
+            userLocation = await new Promise((resolve, reject) => {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                  const coords = toLatLngLiteral({
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude
+                  });
+                  if (coords) resolve(coords);
+                  else reject(new Error('Invalid location coordinates'));
+                },
+                (geoErr) => reject(geoErr),
+                { enableHighAccuracy: true, timeout: 7000, maximumAge: 60000 }
+              );
+            });
+          } catch {
+            locationDenied = true;
+          }
+        }
+
+        const libs = await ensureMapsLibraries();
+        const placesLib = libs?.placesLib || null;
+        const routesLib = libs?.routesLib || null;
+        let foundPlaces = [];
+        let routeMetrics = null;
+
+        if (placesLib?.Place) {
+          try {
+            if (mapsIntent.intentType === 'current_location' && userLocation && typeof placesLib.Place.searchNearby === 'function') {
+              const nearbyRes = await placesLib.Place.searchNearby({
+                locationRestriction: { center: userLocation, radius: 400 },
+                maxResultCount: 3,
+                fields: ['id', 'displayName', 'formattedAddress', 'location', 'googleMapsURI'],
+                language: langMeta.code
+              });
+              foundPlaces = (Array.isArray(nearbyRes?.places) ? nearbyRes.places : [])
+                .map(normalizeGooglePlace)
+                .filter(Boolean);
+            } else if (mapsIntent.searchQuery && typeof placesLib.Place.searchByText === 'function') {
+              const textReq = {
+                textQuery: mapsIntent.searchQuery,
+                fields: [
+                  'id',
+                  'displayName',
+                  'formattedAddress',
+                  'location',
+                  'viewport',
+                  'rating',
+                  'userRatingCount',
+                  'googleMapsURI'
+                ],
+                maxResultCount: 5,
+                language: langMeta.code
+              };
+              if (userLocation) {
+                textReq.locationBias = { center: userLocation, radius: 15000 };
+              }
+              const textRes = await placesLib.Place.searchByText(textReq);
+              foundPlaces = (Array.isArray(textRes?.places) ? textRes.places : [])
+                .map(normalizeGooglePlace)
+                .filter(Boolean);
+            }
+
+            if (
+              mapsIntent.wantsDirections
+              && userLocation
+              && foundPlaces[0]?.position
+              && routesLib?.Route?.computeRoutes
+            ) {
+              const routeRes = await routesLib.Route.computeRoutes({
+                origin: userLocation,
+                destination: foundPlaces[0].position,
+                travelMode: 'DRIVING',
+                fields: ['distanceMeters', 'durationMillis']
+              });
+              const primaryRoute = routeRes?.routes?.[0];
+              if (primaryRoute) {
+                routeMetrics = formatRouteMetrics(
+                  primaryRoute.distanceMeters,
+                  primaryRoute.durationMillis,
+                  langMeta.code
+                );
+              }
+            }
+          } catch (mapsErr) {
+            if (isMapsQuotaError(mapsErr)) {
+              window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+            }
+          }
+        }
+
+        if (userLocation || foundPlaces.length > 0) {
+          inlineMapData = {
+            query: mapsIntent.searchQuery,
+            intentType: mapsIntent.intentType,
+            center: foundPlaces[0]?.position || userLocation || DEFAULT_MAP_CENTER,
+            userLocation,
+            places: foundPlaces,
+            routeMetrics
+          };
+        }
+
+        mapsGroundingNote = buildMapsGroundingPromptContext({
+          intent: mapsIntent,
+          userLocation,
+          places: foundPlaces,
+          routeMetrics,
+          locationDenied,
+          langCode: langMeta.code
+        });
+      }
+
+      const baseSystemText = extraSystemInstruction || settings.systemInstruction.trim();
+      const systemText = [baseSystemText, mapsGroundingNote].filter(Boolean).join('\n\n');
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1574,12 +1731,15 @@ export default function App() {
           messages: historyPayload,
           attachments: outgoingAttachments.length ? outgoingAttachments : undefined,
           systemInstruction: systemText || undefined,
+          hasMapsContext: Boolean(mapsGroundingNote),
+          mapsIntentType: mapsIntent.intentType || undefined,
           selectedModel: useFallbackMode ? FAST_MODEL_TIER : activeModelTier,
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
           plusPlusUsedCount: currentHydrogenUsed,
           hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
-          deepThinking: settings.deepThinking
+          deepThinking: settings.deepThinking,
+          smartCode: Boolean(settings.smartCode)
         })
       });
 
@@ -1727,10 +1887,8 @@ export default function App() {
             saveCreditsState(next, getUserCreditsStorageKey(currentUser.uid));
             return next;
           });
-          if (nextRemaining <= 0 && activeModelTier !== FAST_MODEL_TIER) {
+          if (nextUsed >= userLimit && activeModelTier !== FAST_MODEL_TIER) {
             updateSetting('selectedModel', FAST_MODEL_TIER);
-            setAutoSwitchedToLite(true);
-            setQuotaNoticeDismissed(false);
           }
           consumeUserCreditInFirestore(currentUser.uid, userProfile)
             .then((committedFields) => {
@@ -1742,60 +1900,31 @@ export default function App() {
               console.error('Failed syncing consumed message credit:', consumeErr);
             });
         } else {
-          incrementHydrogenUsedToday();
-          let remainingAfterSend = credits.remaining;
+          const nextGuestUsed = incrementHydrogenUsedToday();
           setCredits((prev) => {
             const limit = clampDailyLimit(prev.dailyLimit);
             const next = reconcileCreditsWithHydrogenQuota(
               consumeOneCredit(prev, getLocalDateKey(), Date.now(), limit),
               limit
             );
-            remainingAfterSend = next.remaining;
             saveCreditsState(next, getUserCreditsStorageKey(''));
             return next;
           });
-          if (remainingAfterSend <= 0 && activeModelTier !== FAST_MODEL_TIER) {
+          if (nextGuestUsed >= userLimit && activeModelTier !== FAST_MODEL_TIER) {
             updateSetting('selectedModel', FAST_MODEL_TIER);
-            setAutoSwitchedToLite(true);
-            setQuotaNoticeDismissed(false);
           }
         }
-      } else if (usedFallback) {
-        if (!useFallbackMode && userLimit <= DAILY_HYDROGEN_LIMIT) {
-          if (currentUser?.uid && userProfile) {
-            setUserProfile((prevProfile) => (prevProfile ? {
-              ...prevProfile,
-              hydrogenUsedCount: userLimit,
-              hydrogenQuotaDate: todayKey,
-              remainingCredits: 0
-            } : prevProfile));
-          } else {
-            exhaustHydrogenQuotaToday();
-          }
-          setCredits((prev) => {
-            const limit = clampDailyLimit(userProfile?.dailyLimit || prev.dailyLimit);
-            const next = {
-              ...normalizeCreditsState(prev, todayKey, Date.now(), limit),
-              remaining: 0,
-              dailyLimit: limit
-            };
-            saveCreditsState(next, getUserCreditsStorageKey(currentUser?.uid || ''));
-            return next;
-          });
-        }
-        if (activeModelTier !== FAST_MODEL_TIER) {
-          updateSetting('selectedModel', FAST_MODEL_TIER);
-        }
-        setAutoSwitchedToLite(true);
-        setQuotaNoticeDismissed(false);
       }
 
       const safeSources = sanitizeClientSources(data?.sources);
+      const safeMapMeta = inlineMapData ? sanitizeMapMetaForStorage(inlineMapData) : null;
       const assistantMessage = {
         id: createId('msg'),
         role: 'assistant',
         content: replyText,
         ...(safeSources.length > 0 ? { sources: safeSources } : {}),
+        ...(inlineMapData ? { mapData: inlineMapData } : {}),
+        ...(safeMapMeta ? { mapMeta: safeMapMeta } : {}),
         createdAt: Date.now()
       };
 
@@ -1874,23 +2003,13 @@ export default function App() {
       return;
     }
 
-    const nowMs = Date.now();
-    const todayKey = getLocalDateKey(new Date(nowMs));
-    const userLimit = clampDailyLimit(userProfile?.dailyLimit || credits.dailyLimit);
-    const currentCredits = normalizeCreditsState(credits, todayKey, nowMs, userLimit);
-    const wantsImage = imageMode || (trimmed && isImageGenerationRequest(trimmed));
-    if (wantsImage && currentCredits.remaining <= 0) {
-      setCreditsExhaustedHighlight(true);
-      setError('');
-      return;
-    }
+    const wantsImage = imageMode || (!settings.smartCode && trimmed && isImageGenerationRequest(trimmed));
 
     const outgoingAttachments = attachments.map(({ mimeType, data }) => ({ mimeType, data }));
     const messageAttachments = attachments.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
     setInput('');
     setAttachments([]);
     setError('');
-    setCreditsExhaustedHighlight(false);
 
     if (wantsImage && trimmed) {
       const userText = trimmed;
@@ -2539,7 +2658,7 @@ export default function App() {
           ) : (
             <div className="message-list">
               {messages
-                .filter((msg) => msg.type === 'image' || Boolean(msg.content?.trim()) || (Array.isArray(msg.attachments) && msg.attachments.length > 0))
+                .filter((msg) => msg.type === 'image' || Boolean(msg.content?.trim()) || Boolean(msg.mapData || msg.mapMeta) || (Array.isArray(msg.attachments) && msg.attachments.length > 0))
                 .map((msg) => (
                 <div
                   key={msg.id}
@@ -2598,7 +2717,19 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="message-text">{msg.content}</div>
+                        <MessageContent
+                          content={msg.content}
+                          copyLabel={t.copyCode}
+                          copiedLabel={t.codeCopied}
+                        />
+                        {msg.role === 'assistant' && (msg.mapData || msg.mapMeta) && mapsApiKey && (
+                          <InlineChatMapCard
+                            apiKey={mapsApiKey}
+                            mapData={msg.mapData || msg.mapMeta}
+                            langCode={langMeta.code}
+                            t={t}
+                          />
+                        )}
                         {msg.role === 'assistant' && (() => {
                           const msgSources = sanitizeClientSources(msg.sources);
                           if (msgSources.length === 0) return null;
@@ -2606,18 +2737,26 @@ export default function App() {
                             <div className="message-sources" data-testid="message-sources">
                               <div className="message-sources-title">{t.sourcesHeading}</div>
                               <div className="message-sources-list">
-                                {msgSources.map((src, idx) => (
-                                  <a
-                                    key={`${src.uri}-${idx}`}
-                                    href={src.uri}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="message-source-chip"
-                                  >
-                                    <ExternalLinkIcon />
-                                    <span>{src.title}</span>
-                                  </a>
-                                ))}
+                                {msgSources.map((src, idx) => {
+                                  const platform = classifySourcePlatform(src.uri, src.title);
+                                  return (
+                                    <a
+                                      key={`${src.uri}-${idx}`}
+                                      href={src.uri}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="message-source-chip"
+                                      data-platform={platform.id}
+                                      title={src.title}
+                                    >
+                                      <em className={`source-platform-tag source-platform-${platform.id}`}>
+                                        {platform.label}
+                                      </em>
+                                      <span>{src.title}</span>
+                                      <ExternalLinkIcon />
+                                    </a>
+                                  );
+                                })}
                               </div>
                             </div>
                           );
@@ -2655,16 +2794,6 @@ export default function App() {
               {error}
             </div>
           )}
-
-          <HydrogenQuotaBar
-            selectedModel={activeModelOption.model}
-            remainingCount={activeHydrogenQuota.remaining}
-            dailyLimit={activeHydrogenQuota.limit}
-            autoSwitchedToLite={autoSwitchedToLite}
-            noticeDismissed={quotaNoticeDismissed}
-            highlightNotice={creditsExhaustedHighlight}
-            onDismissNotice={() => setQuotaNoticeDismissed(true)}
-          />
 
           {attachments.length > 0 && (
             <div className="pending-attachments">
@@ -2718,7 +2847,10 @@ export default function App() {
                   {MODEL_SELECTOR_OPTIONS.map((opt) => {
                     const isSelected = activeModelTier === opt.id;
                     const isSuperOption = opt.id !== FAST_MODEL_TIER;
-                    const isSuperDepleted = isSuperOption && activeHydrogenQuota.remaining <= 0;
+                    const isSuperDepleted = isSuperOption && hasExhaustedDailyHydrogenAttempts({
+                      usedCount: activeHydrogenQuota.used,
+                      dailyLimit: activeHydrogenQuota.limit
+                    });
                     return (
                       <button
                         key={opt.id}
@@ -2730,14 +2862,8 @@ export default function App() {
                         onClick={() => {
                           if (isSuperDepleted) {
                             updateSetting('selectedModel', FAST_MODEL_TIER);
-                            setAutoSwitchedToLite(true);
-                            setQuotaNoticeDismissed(false);
-                            setCreditsExhaustedHighlight(true);
                             setModelMenuOpen(false);
                             return;
-                          }
-                          if (opt.id === SUPER_MODEL_TIER) {
-                            setAutoSwitchedToLite(false);
                           }
                           updateSetting('selectedModel', opt.id);
                           setModelMenuOpen(false);
@@ -2837,7 +2963,9 @@ export default function App() {
               placeholder={
                 !isOnline
                   ? t.offlinePlaceholder
-                  : (imageMode ? t.imagePlaceholder : t.placeholder)
+                  : (imageMode
+                    ? t.imagePlaceholder
+                    : (settings.smartCode ? t.smartCodePlaceholder : t.placeholder))
               }
             />
 
@@ -2880,7 +3008,15 @@ export default function App() {
               data-testid="image-mode-button"
               className={`deep-thinking-button image-mode-button ${imageMode ? 'deep-thinking-active' : ''}`}
               aria-pressed={imageMode}
-              onClick={() => setImageMode((prev) => !prev)}
+              onClick={() => {
+                setImageMode((prev) => {
+                  const next = !prev;
+                  if (next && settings.smartCode) {
+                    updateSetting('smartCode', false);
+                  }
+                  return next;
+                });
+              }}
             >
               <ImageCreateIcon />
               <span>{t.imageMode}</span>
@@ -2888,18 +3024,20 @@ export default function App() {
 
             <button
               type="button"
-              data-testid="maps-mode-button"
-              className={`deep-thinking-button maps-mode-button ${mapsModalOpen ? 'deep-thinking-active' : ''}`}
-              aria-pressed={mapsModalOpen}
-              onClick={() => setMapsModalOpen(true)}
+              data-testid="smart-code-button"
+              className={`deep-thinking-button smart-code-button ${settings.smartCode ? 'deep-thinking-active' : ''}`}
+              aria-pressed={Boolean(settings.smartCode)}
+              onClick={() => {
+                const next = !settings.smartCode;
+                updateSetting('smartCode', next);
+                if (next && imageMode) {
+                  setImageMode(false);
+                }
+              }}
             >
-              <MapPinIcon />
-              <span>{t.mapsButtonLabel}</span>
+              <SmartCodeIcon />
+              <span>{t.smartCode}</span>
             </button>
-
-            {settings.deepThinking && (
-              <span className="thinking-hint">{t.deepThinkingHint}</span>
-            )}
           </div>
 
           <p className="composer-disclaimer">{t.disclaimer}</p>
@@ -3064,26 +3202,16 @@ export default function App() {
           t={t}
         />
       )}
-      <GoogleMapsModal
-        open={mapsModalOpen}
-        onClose={() => setMapsModalOpen(false)}
-        apiKey={mapsApiKey}
-        configLoading={mapsConfigLoading}
-        langCode={langMeta.code}
-        dir={langMeta.dir}
-        t={t}
-        onAskAboutPlace={(place) => {
-          const prompt = buildPlaceChatPrompt(place, langMeta.code);
-          if (prompt) {
-            setImageMode(false);
-            setInput(prompt);
-            voiceBaseTextRef.current = prompt;
-            window.setTimeout(() => {
-              messageInputRef.current?.focus();
-            }, 60);
-          }
-        }}
-      />
+
+      {mapsApiKey && (
+        <APIProvider
+          apiKey={mapsApiKey}
+          language={langMeta.code}
+          libraries={INCHAT_MAP_LIBRARIES}
+        >
+          <MapsLibraryBridge onReady={handleMapsLibrariesReady} />
+        </APIProvider>
+      )}
     </div>
   );
 }

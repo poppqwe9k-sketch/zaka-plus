@@ -311,8 +311,7 @@ service cloud.firestore {
 
         allow list: if isValidId(uid)
           && isOwner(uid)
-          && existing().ownerUid == request.auth.uid
-          && isNotBanned(get(/databases/$(database)/documents/users/$(uid)).data);
+          && existing().ownerUid == request.auth.uid;
 
         allow create: if isValidId(uid)
           && isValidId(chatId)
