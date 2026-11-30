@@ -58,7 +58,7 @@ if (typeof document !== 'undefined' && document.body && typeof MutationObserver 
 
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js?v=12')
+    navigator.serviceWorker.register('/sw.js?v=13')
       .then((reg) => reg.update().catch(() => {}))
       .catch((error) => {
         console.error('Service worker registration failed:', error);

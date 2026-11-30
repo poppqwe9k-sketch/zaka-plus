@@ -7,9 +7,16 @@ const OFFLINE_ENABLED_KEY = 'zaka-plus-offline-model-enabled';
 let enginePromise = null;
 let webllmModulePromise = null;
 
+// Loaded from a CDN (not bundled) so the project's lockfile stays unchanged.
+// The service worker caches this file after the first load, so it also works offline.
+export const WEBLLM_CDN_URL = 'https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm';
+
 function loadWebLLM() {
   if (!webllmModulePromise) {
-    webllmModulePromise = import('@mlc-ai/web-llm');
+    webllmModulePromise = import(/* @vite-ignore */ WEBLLM_CDN_URL).catch((err) => {
+      webllmModulePromise = null;
+      throw err;
+    });
   }
   return webllmModulePromise;
 }
