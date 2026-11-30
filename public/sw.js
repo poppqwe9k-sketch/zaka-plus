@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zaka-plus-v11';
+const CACHE_NAME = 'zaka-plus-v13';
 const APP_CACHE_PREFIX = 'zaka-plus-';
 const APP_SHELL = [
   '/manifest.json?v=5',
@@ -31,12 +31,26 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
+
+  // Offline-mode model code (WebLLM) from jsDelivr: versioned URLs, cache-first.
+  if (request.method === 'GET' && url.origin === 'https://cdn.jsdelivr.net' && url.pathname.startsWith('/npm/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
+        }
+        return response;
+      }))
+    );
+    return;
+  }
+
   if (
     request.method !== 'GET'
     || url.origin !== self.location.origin
     || url.pathname.startsWith('/api/')
     || url.pathname.startsWith('/__/')
-    || url.pathname.startsWith('/assets/')
     || url.pathname.startsWith('/@')
     || url.pathname.startsWith('/node_modules/')
   ) {
@@ -53,6 +67,21 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       }).catch(async () => (await caches.match('/index.html')) || Response.error())
+    );
+    return;
+  }
+
+  // Built files in /assets/ have a hash in their name and never change: cache-first,
+  // so the app (and the offline model code) still opens with no internet.
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => cached || fetch(request).then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
+        }
+        return response;
+      }))
     );
     return;
   }
