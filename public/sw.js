@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zaka-plus-v13';
+const CACHE_NAME = 'zaka-plus-v14';
 const APP_CACHE_PREFIX = 'zaka-plus-';
 const APP_SHELL = [
   '/manifest.json?v=5',
@@ -33,7 +33,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   // Offline-mode model code (WebLLM) from jsDelivr: versioned URLs, cache-first.
-  if (request.method === 'GET' && url.origin === 'https://cdn.jsdelivr.net' && url.pathname.startsWith('/npm/')) {
+  if (
+    request.method === 'GET'
+    && ((url.origin === 'https://cdn.jsdelivr.net' && url.pathname.startsWith('/npm/'))
+      || url.origin === 'https://esm.sh')
+  ) {
     event.respondWith(
       caches.match(request).then((cached) => cached || fetch(request).then((response) => {
         if (response.ok) {
