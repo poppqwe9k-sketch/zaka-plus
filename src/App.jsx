@@ -145,6 +145,15 @@ import {
 import { buildSharePayload, shareOrCopyApp } from './utils/shareApp.js';
 import { buildVoiceSystemInstruction } from './utils/voiceCall.js';
 import {
+  deleteOfflineModel,
+  generateOfflineReply,
+  getOfflineText,
+  isOfflineModelDownloaded,
+  isOfflineModelEnabled,
+  isWebGPUSupported,
+  loadOfflineEngine
+} from './utils/offlineModel.js';
+import {
   DEFAULT_MAP_CENTER,
   GMP_QUOTA_DOCS_URL,
   buildMapsGroundingPromptContext,
@@ -579,6 +588,97 @@ export default function App() {
     [currentUser?.uid]
   );
   activeScopeRef.current = activeScopeKey;
+
+  // Offline mode: on-device model status ('idle' | 'downloading' | 'ready' | 'unsupported' | 'error')
+  const [offlineModel, setOfflineModel] = useState({ status: 'idle', progress: 0 });
+  const offlineText = getOfflineText(langMeta.code);
+
+  useEffect(() => {
+    if (!isWebGPUSupported()) {
+      setOfflineModel({ status: 'unsupported', progress: 0 });
+      return;
+    }
+    if (!isOfflineModelEnabled()) return;
+    isOfflineModelDownloaded().then((downloaded) => {
+      if (downloaded) setOfflineModel({ status: 'ready', progress: 100 });
+    });
+  }, []);
+
+  async function handleDownloadOfflineModel() {
+    setOfflineModel({ status: 'downloading', progress: 0 });
+    try {
+      await loadOfflineEngine((progress) => {
+        setOfflineModel({ status: 'downloading', progress });
+      });
+      setOfflineModel({ status: 'ready', progress: 100 });
+    } catch (err) {
+      console.error('Offline model download failed:', err);
+      setOfflineModel({
+        status: err?.message === 'webgpu-unsupported' ? 'unsupported' : 'error',
+        progress: 0
+      });
+    }
+  }
+
+  async function handleDeleteOfflineModel() {
+    await deleteOfflineModel();
+    setOfflineModel({ status: 'idle', progress: 0 });
+  }
+
+  async function handleOfflineSubmit(userText) {
+    const now = Date.now();
+    const userMessage = { id: createId('msg'), role: 'user', content: userText, createdAt: now };
+    const replyId = createId('msg');
+    const pendingReply = {
+      id: replyId,
+      role: 'assistant',
+      content: '…',
+      offline: true,
+      createdAt: now + 1
+    };
+
+    let targetChatId = activeChatIdRef.current;
+    const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
+    const history = [...(currentChatObj?.messages || []), userMessage]
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    if (!targetChatId || !currentChatObj) {
+      targetChatId = createId('chat');
+      activeChatIdRef.current = targetChatId;
+      const newChat = {
+        id: targetChatId,
+        title: userText.slice(0, 48) || t.defaultChatTitle,
+        createdAt: now,
+        updatedAt: now,
+        messages: [userMessage, pendingReply]
+      };
+      setChats((prev) => [newChat, ...prev]);
+      setActiveChatId(targetChatId);
+    } else {
+      setChats((prev) => prev.map((chat) => (chat.id === targetChatId
+        ? { ...chat, updatedAt: now, messages: [...chat.messages, userMessage, pendingReply] }
+        : chat)));
+    }
+
+    setInput('');
+    setError('');
+    setIsSending(true);
+    try {
+      const reply = await generateOfflineReply(history, {
+        langCode: langMeta.code,
+        onToken: (partial) => updateMessageInChat(targetChatId, replyId, (m) => ({ ...m, content: partial }))
+      });
+      updateMessageInChat(targetChatId, replyId, (m) => ({
+        ...m,
+        content: `${reply || t.genericError}\n\n_${offlineText.badge}_`
+      }));
+    } catch (err) {
+      console.error('Offline reply failed:', err);
+      updateMessageInChat(targetChatId, replyId, (m) => ({ ...m, content: t.genericError }));
+    } finally {
+      setIsSending(false);
+    }
+  }
 
   useEffect(() => {
     const handleOnline = () => {
@@ -2942,7 +3042,11 @@ export default function App() {
 
     if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       setIsOnline(false);
-      setError(t.offlineSendError);
+      if (offlineModel.status === 'ready' && trimmed) {
+        await handleOfflineSubmit(trimmed);
+        return;
+      }
+      setError(offlineModel.status === 'unsupported' ? offlineText.unsupported : offlineText.notReady);
       return;
     }
 
@@ -4174,7 +4278,7 @@ export default function App() {
               onKeyDown={handleKeyDown}
               placeholder={
                 !isOnline
-                  ? t.offlinePlaceholder
+                  ? (offlineModel.status === 'ready' ? t.placeholder : t.offlinePlaceholder)
                   : (videoMode
                     ? t.videoModePlaceholder
                     : (imageMode
@@ -4340,6 +4444,39 @@ export default function App() {
                     />
                     <span className="settings-slider" />
                   </label>
+                </div>
+              </div>
+
+              <div className="settings-section">
+                <h3>{offlineText.sectionTitle}</h3>
+                <div className="settings-column">
+                  <small>{offlineText.desc}</small>
+                  {offlineModel.status === 'unsupported' && <small>{offlineText.unsupported}</small>}
+                  {offlineModel.status === 'error' && <small>{offlineText.failed}</small>}
+                  {offlineModel.status === 'downloading' && (
+                    <>
+                      <small>{offlineText.downloading} {offlineModel.progress}%</small>
+                      <progress max="100" value={offlineModel.progress} style={{ width: '100%' }} />
+                    </>
+                  )}
+                  {offlineModel.status === 'ready' && (
+                    <>
+                      <small>{offlineText.ready}</small>
+                      <button type="button" className="settings-secondary-button" onClick={handleDeleteOfflineModel}>
+                        {offlineText.remove}
+                      </button>
+                    </>
+                  )}
+                  {(offlineModel.status === 'idle' || offlineModel.status === 'error') && (
+                    <button
+                      type="button"
+                      className="settings-secondary-button"
+                      onClick={handleDownloadOfflineModel}
+                      disabled={!isOnline}
+                    >
+                      {offlineText.download}
+                    </button>
+                  )}
                 </div>
               </div>
 
