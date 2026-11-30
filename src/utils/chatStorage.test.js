@@ -26,8 +26,14 @@ test('normalizes legacy settings to default بلس (plus-fast) while preserving 
   const defaults = normalizeSettings({});
   assert.equal(defaults.darkMode, true);
   assert.equal(defaults.smartCode, false);
+  assert.equal(defaults.bugFixer, false);
+  assert.equal(defaults.websiteBuilder, false);
+  assert.equal(defaults.agentMode, false);
   assert.equal(normalizeSettings({ darkMode: false }).darkMode, false);
   assert.equal(normalizeSettings({ smartCode: true }).smartCode, true);
+  assert.equal(normalizeSettings({ bugFixer: true }).bugFixer, true);
+  assert.equal(normalizeSettings({ websiteBuilder: true }).websiteBuilder, true);
+  assert.equal(normalizeSettings({ agentMode: true }).agentMode, true);
 
   const migrated = normalizeSettings({
     lang: 'ar',
@@ -256,4 +262,111 @@ test('prepareChatForFirestore preserves compact mapMeta while stripping raw plac
   assert.equal('places' in prepared.messages[0].mapMeta, false);
   assert.equal('route' in prepared.messages[0].mapMeta, false);
 });
+
+test('prepareChatForFirestore preserves sanitized agentTask timeline and downloadable files', () => {
+  const prepared = prepareChatForFirestore(
+    {
+      id: 'chat-agent-1',
+      title: 'مهمة وكيل',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [
+        {
+          id: 'm-agent',
+          role: 'assistant',
+          content: '## التقرير النهائي\n\nاكتمل التحليل.',
+          createdAt: 1900,
+          agentTask: {
+            goal: 'تحليل أسعار السوق',
+            status: 'completed',
+            maxSteps: 8,
+            steps: [
+              {
+                stepNumber: 1,
+                plan: 'البحث عن الأسعار',
+                toolName: 'web_search',
+                toolArgsSummary: 'market pricing',
+                status: 'completed',
+                resultSummary: 'النتيجة 100 دولار',
+                sources: [{ title: 'Source', uri: 'https://example.com' }],
+                createdAt: 1850
+              }
+            ],
+            files: [
+              {
+                id: 'f-1',
+                filename: 'summary.txt',
+                content: 'ملخص البيانات'
+              }
+            ]
+          }
+        }
+      ]
+    },
+    'uid-agent-owner'
+  );
+
+  assert.equal(prepared.messages.length, 1);
+  assert.equal(prepared.messages[0].agentTask.status, 'completed');
+  assert.equal(prepared.messages[0].agentTask.steps.length, 1);
+  assert.equal(prepared.messages[0].agentTask.steps[0].toolName, 'web_search');
+  assert.equal(prepared.messages[0].agentTask.files[0].filename, 'summary.txt');
+});
+
+test('prepareChatForFirestore preserves compact videoTask metadata while stripping blob URLs and converting active poll states', () => {
+  const prepared = prepareChatForFirestore(
+    {
+      id: 'chat-video-1',
+      title: 'توليد فيديو',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [
+        {
+          id: 'm-vid-1',
+          role: 'assistant',
+          content: '',
+          createdAt: 1800,
+          videoTask: {
+            interactionId: 'int_abc_1234',
+            prompt: 'موجة بحر هادئة عند الغروب',
+            aspectRatio: '9:16',
+            duration: '8s',
+            status: 'completed',
+            pollCount: 3,
+            videoUrl: 'blob:http://localhost:3000/1234',
+            mimeType: 'video/mp4',
+            createdAt: 1700,
+            completedAt: 1800
+          }
+        },
+        {
+          id: 'm-vid-2',
+          role: 'assistant',
+          content: '',
+          createdAt: 1900,
+          videoTask: {
+            interactionId: 'int_abc_5678',
+            prompt: 'مدينة مستقبلية',
+            aspectRatio: '16:9',
+            duration: '10s',
+            status: 'polling',
+            pollCount: 1,
+            createdAt: 1850
+          }
+        }
+      ]
+    },
+    'uid-video-owner'
+  );
+
+  assert.equal(prepared.messages.length, 2);
+  assert.equal(prepared.messages[0].videoTask.interactionId, 'int_abc_1234');
+  assert.equal(prepared.messages[0].videoTask.aspectRatio, '9:16');
+  assert.equal(prepared.messages[0].videoTask.duration, '8s');
+  assert.equal(prepared.messages[0].videoTask.status, 'completed');
+  assert.equal('videoUrl' in prepared.messages[0].videoTask, false);
+  assert.equal(prepared.messages[1].videoTask.status, 'cancelled');
+});
+
+
 

@@ -1,5 +1,7 @@
 import { DEFAULT_MODEL_TIER, normalizeModelTier } from '../shared/modelTiers.js';
 import { isSupportedLanguage } from '../i18n/translations.js';
+import { sanitizeAgentTask } from '../shared/agentMode.js';
+import { sanitizeVideoTask } from '../shared/videoGeneration.js';
 import { sanitizeMapMetaForStorage } from './mapsHelpers.js';
 
 export const LEGACY_STORAGE_KEY = 'zaka-plus-chat-v5';
@@ -59,6 +61,9 @@ export function getDefaultSettings(lang = 'ar') {
     darkMode: true,
     deepThinking: false,
     smartCode: false,
+    bugFixer: false,
+    websiteBuilder: false,
+    agentMode: false,
     selectedModel: DEFAULT_MODEL_TIER,
     systemInstruction: ''
   };
@@ -71,6 +76,9 @@ export function normalizeSettings(rawSettings = {}) {
     darkMode: typeof rawSettings?.darkMode === 'boolean' ? rawSettings.darkMode : defaults.darkMode,
     deepThinking: Boolean(rawSettings?.deepThinking),
     smartCode: Boolean(rawSettings?.smartCode),
+    bugFixer: Boolean(rawSettings?.bugFixer),
+    websiteBuilder: Boolean(rawSettings?.websiteBuilder),
+    agentMode: Boolean(rawSettings?.agentMode),
     selectedModel: normalizeModelTier(rawSettings?.selectedModel),
     systemInstruction: typeof rawSettings?.systemInstruction === 'string'
       ? rawSettings.systemInstruction
@@ -122,10 +130,21 @@ function mergeAttachmentArrays(remoteMessages = [], localMessages = []) {
   }
   return remoteMessages.map((msg) => {
     const localMatch = localById.get(msg.id);
-    if (!localMatch || !Array.isArray(msg.attachments) || !Array.isArray(localMatch.attachments)) {
-      return msg;
+    if (!localMatch) return msg;
+    let nextMsg = msg;
+    if (!nextMsg.websiteProject && localMatch.websiteProject) {
+      nextMsg = { ...nextMsg, websiteProject: localMatch.websiteProject };
     }
-    const mergedAttachments = msg.attachments.map((att, idx) => {
+    if (!nextMsg.agentTask && localMatch.agentTask) {
+      nextMsg = { ...nextMsg, agentTask: localMatch.agentTask };
+    }
+    if (!nextMsg.videoTask && localMatch.videoTask) {
+      nextMsg = { ...nextMsg, videoTask: localMatch.videoTask };
+    }
+    if (!Array.isArray(nextMsg.attachments) || !Array.isArray(localMatch.attachments)) {
+      return nextMsg;
+    }
+    const mergedAttachments = nextMsg.attachments.map((att, idx) => {
       if (att?.data) return att;
       const localAtt = localMatch.attachments[idx];
       if (localAtt?.data && localAtt?.name === att?.name) {
@@ -133,7 +152,7 @@ function mergeAttachmentArrays(remoteMessages = [], localMessages = []) {
       }
       return att;
     });
-    return { ...msg, attachments: mergedAttachments };
+    return { ...nextMsg, attachments: mergedAttachments };
   });
 }
 
@@ -243,6 +262,16 @@ function sanitizeMessageForFirestore(msg) {
   const safeMapMeta = sanitizeMapMetaForStorage(msg.mapMeta || msg.mapData);
   if (safeMapMeta) {
     clean.mapMeta = safeMapMeta;
+  }
+
+  const safeAgentTask = sanitizeAgentTask(msg.agentTask, { forFirestore: true });
+  if (safeAgentTask) {
+    clean.agentTask = safeAgentTask;
+  }
+
+  const safeVideoTask = sanitizeVideoTask(msg.videoTask, { forFirestore: true });
+  if (safeVideoTask) {
+    clean.videoTask = safeVideoTask;
   }
 
   return clean;

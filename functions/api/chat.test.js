@@ -868,3 +868,271 @@ test('injects expert software engineer instructions when smartCode is enabled wh
   assert.match(capturedConfig.systemInstruction, /دون أي اختصارات أو فراغات ناقصة/);
 });
 
+test('injects expert bug fixer diagnostic instructions when bugFixer is enabled while keeping official security rules first', async () => {
+  let capturedConfig = null;
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'لدي خطأ TypeError: Cannot read properties of undefined' }],
+      bugFixer: true
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ config }) => {
+      capturedConfig = config;
+      return { text: 'أولاً السبب الدقيق... ثانياً الحل الكامل... ثالثاً خطوات التحقق...' };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(capturedConfig.systemInstruction.startsWith(OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION), true);
+  assert.match(capturedConfig.systemInstruction, /وضع مصلّح الأخطاء/);
+  assert.match(capturedConfig.systemInstruction, /السبب الدقيق/);
+  assert.match(capturedConfig.systemInstruction, /الحل الكامل/);
+  assert.match(capturedConfig.systemInstruction, /خطوات التحقق السريعة/);
+});
+
+test('sends YouTube video as fileData fileUri input, attaches it on follow-up questions, and avoids conflicting search tools', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  let firstCall = null;
+  const req1 = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'لخّص الفيديو https://youtu.be/dQw4w9WgXcQ' }],
+      youtubeVideoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+      youtubeSummaryMode: 'timestamps'
+    })
+  });
+  const res1 = await onRequestPost({
+    request: req1,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ contents, config }) => {
+      firstCall = { contents, config };
+      return { text: '[00:10] مقدمة الفيديو\n[01:20] الفكرة الأساسية' };
+    }
+  });
+  assert.equal(res1.status, 200);
+  assert.deepEqual(firstCall.contents[0].parts[0], {
+    fileData: { fileUri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }
+  });
+  assert.equal(firstCall.config.tools, undefined);
+  assert.match(firstCall.config.systemInstruction, /الطابع الزمني/);
+  const body1 = await res1.json();
+  assert.equal(body1.sources[0].uri, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+
+  // Follow-up question turn keeps video fileData grounded in history
+  let followCall = null;
+  const req2 = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [
+        { role: 'user', content: 'لخّص الفيديو https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { role: 'assistant', content: '[00:10] مقدمة الفيديو' },
+        { role: 'user', content: 'ما الذي قاله في الدقيقة 01:20؟' }
+      ]
+    })
+  });
+  const res2 = await onRequestPost({
+    request: req2,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ contents, config }) => {
+      followCall = { contents, config };
+      return { text: 'ذكر تفاصيل الموضوع عند الدقيقة 01:20.' };
+    }
+  });
+  assert.equal(res2.status, 200);
+  assert.deepEqual(followCall.contents[0].parts[0], {
+    fileData: { fileUri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }
+  });
+  assert.match(followCall.config.systemInstruction, /متابعة/);
+});
+
+test('returns clear Arabic error messages for invalid, private, and too-long YouTube videos without poisoning API keys', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  // 1. Invalid YouTube URL
+  const badUrlReq = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'لخص https://youtube.com/watch?v=bad' }],
+      youtubeVideoUrl: 'https://youtube.com/watch?v=bad'
+    })
+  });
+  const badUrlRes = await onRequestPost({ request: badUrlReq, env: { GEMINI_KEY_1: 'k1' } });
+  assert.equal(badUrlRes.status, 400);
+  const badUrlBody = await badUrlRes.json();
+  assert.equal(badUrlBody.errorCode, 'INVALID_YOUTUBE_URL');
+  assert.match(badUrlBody.error, /رابط يوتيوب غير صحيح/);
+
+  // 2. Private / unavailable video (403)
+  let privateCalls = 0;
+  const privReq = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'لخص https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
+      youtubeVideoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+    })
+  });
+  const privRes = await onRequestPost({
+    request: privReq,
+    env: { GEMINI_KEY_1: 'k1', GEMINI_KEY_2: 'k2' },
+    generateFn: async () => {
+      privateCalls += 1;
+      const err = new Error('Cannot access private YouTube video');
+      err.status = 403;
+      throw err;
+    }
+  });
+  assert.equal(privRes.status, 403);
+  assert.equal(privateCalls, 1); // Did not burn keys or mistake it for API key auth failure
+  const privBody = await privRes.json();
+  assert.equal(privBody.errorCode, 'VIDEO_PRIVATE_OR_UNAVAILABLE');
+  assert.match(privBody.error, /خاص/);
+
+  // 3. Too long video
+  const longReq = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'لخص https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
+      youtubeVideoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+    })
+  });
+  const longRes = await onRequestPost({
+    request: longReq,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async () => {
+      const err = new Error('Input video exceeds the maximum token limit (video too long)');
+      err.status = 400;
+      throw err;
+    }
+  });
+  assert.equal(longRes.status, 413);
+  const longBody = await longRes.json();
+  assert.equal(longBody.errorCode, 'VIDEO_TOO_LONG');
+  assert.match(longBody.error, /طويل جداً/);
+});
+
+test('does not attach previous YouTube fileData when a subsequent turn introduces an unrelated non-YouTube URL', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  let capturedCall = null;
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [
+        { role: 'user', content: 'لخّص الفيديو https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { role: 'assistant', content: 'ملخص الفيديو.' },
+        { role: 'user', content: 'الآن لخّص هذا المقال https://example.com/article' }
+      ]
+    })
+  });
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ contents, config }) => {
+      capturedCall = { contents, config };
+      return { text: 'ملخص المقال من الويب.' };
+    }
+  });
+  assert.equal(res.status, 200);
+  const hasFileData = capturedCall.contents.some((turn) => turn.parts.some((p) => 'fileData' in p));
+  assert.equal(hasFileData, false);
+  assert.deepEqual(capturedCall.config.tools, [{ googleSearch: {} }, { urlContext: {} }]);
+});
+
+test('generates structured JSON websiteProject when websiteBuilder is active and supports iterative follow-up edits', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  let createCall = null;
+  const req1 = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'أنشئ موقع بورتفوليو لمصمم عربي' }],
+      websiteBuilder: true
+    })
+  });
+  const res1 = await onRequestPost({
+    request: req1,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ contents, config }) => {
+      createCall = { contents, config };
+      return {
+        text: JSON.stringify({
+          title: 'معرض أعمال مصمم',
+          summary: 'تم تصميم موقع بورتفوليو متجاوب باللغة العربية RTL.',
+          files: [
+            { path: 'index.html', content: '<html lang="ar" dir="rtl"><body><h1>أهلاً</h1></body></html>' },
+            { path: 'style.css', content: 'body { margin: 0; }' },
+            { path: 'script.js', content: 'console.log("init");' }
+          ]
+        })
+      };
+    }
+  });
+  assert.equal(res1.status, 200);
+  assert.equal(createCall.config.responseMimeType, 'application/json');
+  assert.equal(createCall.config.responseSchema?.type, 'OBJECT');
+  assert.equal(createCall.config.tools, undefined);
+  const body1 = await res1.json();
+  assert.equal(body1.ok, true);
+  assert.equal(body1.reply, 'تم تصميم موقع بورتفوليو متجاوب باللغة العربية RTL.');
+  assert.equal(body1.websiteProject.files.length, 3);
+  assert.equal(body1.websiteProject.files[0].path, 'index.html');
+
+  // Follow-up edit turn passes existingWebsiteFiles and returns updated site
+  let editCall = null;
+  const req2 = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [
+        { role: 'user', content: 'أنشئ موقع بورتفوليو لمصمم عربي' },
+        { role: 'assistant', content: 'تم تصميم موقع بورتفوليو متجاوب باللغة العربية RTL.' },
+        { role: 'user', content: 'أضف قسم تواصل معنا وغير اللون للأزرق' }
+      ],
+      websiteBuilder: true,
+      existingWebsiteFiles: body1.websiteProject.files
+    })
+  });
+  const res2 = await onRequestPost({
+    request: req2,
+    env: { GEMINI_KEY_1: 'k1' },
+    generateFn: async ({ contents }) => {
+      editCall = { contents };
+      return {
+        text: JSON.stringify({
+          title: 'معرض أعمال مصمم — محدث',
+          summary: 'تمت إضافة قسم تواصل معنا وتحديث الألوان للأزرق.',
+          files: [
+            { path: 'index.html', content: '<html lang="ar" dir="rtl"><body><section id="contact">تواصل</section></body></html>' },
+            { path: 'style.css', content: 'body { background: #0ea5e9; }' },
+            { path: 'script.js', content: 'console.log("updated");' }
+          ]
+        })
+      };
+    }
+  });
+  assert.equal(res2.status, 200);
+  const lastTurnText = editCall.contents[editCall.contents.length - 1].parts[0].text;
+  assert.match(lastTurnText, /أضف قسم تواصل معنا/);
+  assert.match(lastTurnText, /index\.html/);
+  const body2 = await res2.json();
+  assert.equal(body2.websiteProject.title, 'معرض أعمال مصمم — محدث');
+  assert.match(body2.websiteProject.files[0].content, /contact/);
+});

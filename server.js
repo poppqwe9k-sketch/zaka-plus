@@ -2,7 +2,9 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onRequestPost as onChatPost } from './functions/api/chat.js';
+import { onRequestPost as onAgentPost } from './functions/api/agent.js';
 import { onRequestPost as onImagePost } from './functions/api/image.js';
+import { onRequest as onVideoRequest } from './functions/api/video.js';
 import { onRequestGet as onQuotaGet } from './functions/api/quota.js';
 import { onRequestPost as onTtsPost } from './functions/api/tts.js';
 import { onRequestPost as onTranscribePost } from './functions/api/transcribe.js';
@@ -27,6 +29,14 @@ function getServerEnv() {
 
 function mountFunctionHandler(routePath, handler) {
   app.all(routePath, async (req, res) => {
+    const abortController = new AbortController();
+    const handleClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', handleClose);
+
     try {
       const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
       const host = req.headers.host || `127.0.0.1:${PORT}`;
@@ -43,6 +53,7 @@ function mountFunctionHandler(routePath, handler) {
       const webRequest = new Request(url.toString(), {
         method: req.method,
         headers,
+        signal: abortController.signal,
         body: hasBody ? JSON.stringify(req.body ?? {}) : undefined
       });
 
@@ -51,18 +62,46 @@ function mountFunctionHandler(routePath, handler) {
       webResponse.headers.forEach((value, key) => {
         res.setHeader(key, value);
       });
+
+      const contentType = webResponse.headers.get('content-type') || '';
+      if (webResponse.body && contentType.includes('text/event-stream')) {
+        res.flushHeaders?.();
+        const reader = webResponse.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || abortController.signal.aborted) break;
+          res.write(Buffer.from(value));
+        }
+        if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+
       const payload = Buffer.from(await webResponse.arrayBuffer());
       res.send(payload);
     } catch (error) {
-      res.status(502).json({
-        error: error instanceof Error ? error.message : 'حدث خطأ داخلي في الخادم.'
-      });
+      if (abortController.signal.aborted || error?.name === 'AbortError') {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: error instanceof Error ? error.message : 'حدث خطأ داخلي في الخادم.'
+        });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      res.off('close', handleClose);
     }
   });
 }
 
 mountFunctionHandler('/api/chat', onChatPost);
+mountFunctionHandler('/api/agent', onAgentPost);
 mountFunctionHandler('/api/image', onImagePost);
+mountFunctionHandler('/api/video', onVideoRequest);
 mountFunctionHandler('/api/quota', onQuotaGet);
 mountFunctionHandler('/api/tts', onTtsPost);
 mountFunctionHandler('/api/transcribe', onTranscribePost);

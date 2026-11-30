@@ -20,11 +20,34 @@ import {
   SUPER_MODEL_TIER,
   normalizeModelTier
 } from './shared/modelTiers.js';
-import { classifySourcePlatform } from './shared/searchIntent.js';
+import { classifySourcePlatform, extractUrlsFromText } from './shared/searchIntent.js';
+import {
+  DEFAULT_YOUTUBE_SUMMARY_MODE,
+  YOUTUBE_SUMMARY_MODES,
+  buildYouTubeSummaryPrompt,
+  detectYouTubeLinkInText,
+  findActiveYouTubeUrlInMessages
+} from './shared/youtubeSummary.js';
+import { findLatestWebsiteProjectInMessages } from './shared/websiteBuilder.js';
+import { AGENT_MAX_STEPS } from './shared/agentMode.js';
+import {
+  DEFAULT_VIDEO_ASPECT_RATIO,
+  DEFAULT_VIDEO_DURATION,
+  VIDEO_ASPECT_RATIOS,
+  VIDEO_DURATION_OPTIONS,
+  VIDEO_MAX_WAIT_MS,
+  VIDEO_MODEL_ID,
+  VIDEO_POLL_INTERVAL_MS,
+  extractImageAttachmentForVideo
+} from './shared/videoGeneration.js';
 import AuthModal from './components/AuthModal.jsx';
 import AdminPanelModal from './components/AdminPanelModal.jsx';
 import InlineChatMapCard from './components/InlineChatMapCard.jsx';
 import MessageContent from './components/MessageContent.jsx';
+import MessageAudioPlayer from './components/MessageAudioPlayer.jsx';
+import WebsiteBuilderCard from './components/WebsiteBuilderCard.jsx';
+import AgentTimelineCard from './components/AgentTimelineCard.jsx';
+import VideoGenerationCard from './components/VideoGenerationCard.jsx';
 import VoiceCallModal from './components/VoiceCallModal.jsx';
 import VoiceWaveCanvas from './components/VoiceWaveCanvas.jsx';
 import {
@@ -347,6 +370,55 @@ function SmartCodeIcon() {
   );
 }
 
+function BugFixerIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+    </svg>
+  );
+}
+
+function YouTubeVideoIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="5" width="19" height="14" rx="4" />
+      <path d="M10 9l5.5 3-5.5 3V9z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function WebsiteBuilderIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M3 9h18" />
+      <path d="M9 14l-2 2 2 2" />
+      <path d="M15 14l2 2-2 2" />
+    </svg>
+  );
+}
+
+function AgentModeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="18" cy="12" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <path d="M8.5 6.8l7 4.4" />
+      <path d="M15.5 12.8l-7 4.4" />
+    </svg>
+  );
+}
+
+function VideoModeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="5" width="14" height="14" rx="2.5" />
+      <path d="M16.5 10l5-3v10l-5-3z" />
+    </svg>
+  );
+}
+
 function ExternalLinkIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -399,6 +471,10 @@ export default function App() {
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [imageMode, setImageMode] = useState(false);
+  const [videoMode, setVideoMode] = useState(false);
+  const [videoAspectRatio, setVideoAspectRatio] = useState(DEFAULT_VIDEO_ASPECT_RATIO);
+  const [videoDuration, setVideoDuration] = useState(DEFAULT_VIDEO_DURATION);
+  const [youtubeSummaryMode, setYoutubeSummaryMode] = useState(DEFAULT_YOUTUBE_SUMMARY_MODE);
   const [historyQuery, setHistoryQuery] = useState('');
   const [renamingChatId, setRenamingChatId] = useState(null);
   const [renamingTitle, setRenamingTitle] = useState('');
@@ -467,6 +543,8 @@ export default function App() {
   chatsRef.current = chats;
   const activeChatIdRef = useRef(activeChatId);
   activeChatIdRef.current = activeChatId;
+  const agentAbortRef = useRef(null);
+  const videoPollRef = useRef(null);
 
   const isSpeechSupported = Boolean(
     getSpeechRecognitionConstructor(typeof window !== 'undefined' ? window : null)
@@ -482,6 +560,19 @@ export default function App() {
     [chats, historyQuery]
   );
   const messages = activeChat?.messages || [];
+  const hasRunningAgentMessage = useMemo(
+    () => messages.some((m) => m?.agentTask?.status === 'running'),
+    [messages]
+  );
+  const hasWaitingVideoMessage = useMemo(
+    () => messages.some((m) => m?.videoTask?.status === 'submitting' || m?.videoTask?.status === 'polling'),
+    [messages]
+  );
+  const hasPendingVideoImage = useMemo(
+    () => Boolean(extractImageAttachmentForVideo(attachments)),
+    [attachments]
+  );
+  const detectedYouTubeLink = useMemo(() => detectYouTubeLinkInText(input), [input]);
 
   const activeScopeKey = useMemo(
     () => getUserChatScopeKey(currentUser?.uid || ''),
@@ -1185,6 +1276,14 @@ export default function App() {
   useEffect(() => {
     return () => {
       stopVoiceDictation(true);
+      if (videoPollRef.current) {
+        videoPollRef.current.cancelled = true;
+        if (videoPollRef.current.timerId) {
+          window.clearTimeout(videoPollRef.current.timerId);
+        }
+        videoPollRef.current.abortController?.abort();
+        videoPollRef.current = null;
+      }
     };
   }, [stopVoiceDictation]);
 
@@ -1310,6 +1409,18 @@ export default function App() {
 
   async function handleSignOut() {
     try {
+      if (agentAbortRef.current) {
+        agentAbortRef.current.controller.abort();
+        agentAbortRef.current = null;
+      }
+      if (videoPollRef.current) {
+        videoPollRef.current.cancelled = true;
+        if (videoPollRef.current.timerId) {
+          window.clearTimeout(videoPollRef.current.timerId);
+        }
+        videoPollRef.current.abortController?.abort();
+        videoPollRef.current = null;
+      }
       stopVoiceDictation(true);
       setLoadedScopeKey(null);
       setChats([]);
@@ -1395,6 +1506,20 @@ export default function App() {
 
   async function handleClearHistory() {
     if (userIsBanned) return;
+    if (agentAbortRef.current) {
+      agentAbortRef.current.controller.abort();
+      agentAbortRef.current = null;
+      setIsSending(false);
+    }
+    if (videoPollRef.current) {
+      videoPollRef.current.cancelled = true;
+      if (videoPollRef.current.timerId) {
+        window.clearTimeout(videoPollRef.current.timerId);
+      }
+      videoPollRef.current.abortController?.abort();
+      videoPollRef.current = null;
+      setIsSending(false);
+    }
     const existingIds = chatsRef.current.map((c) => c.id);
     for (const id of existingIds) {
       deletedChatIdsRef.current.add(id);
@@ -1481,7 +1606,9 @@ export default function App() {
     promptText,
     outgoingAttachments = [],
     messageAttachments = [],
-    extraSystemInstruction = ''
+    extraSystemInstruction = '',
+    youtubeVideoUrl = '',
+    youtubeSummaryMode: requestedYoutubeSummaryMode = ''
   }) {
     if (userIsBannedRef.current) {
       return { error: t.bannedScreenTitle };
@@ -1601,10 +1728,18 @@ export default function App() {
         updateSetting('selectedModel', FAST_MODEL_TIER);
       }
 
+      const turnUrls = extractUrlsFromText(trimmed);
+      const hasNonYouTubeUrl = turnUrls.some((url) => !detectYouTubeLinkInText(url).valid);
+      const resolvedYouTubeVideoUrl = youtubeVideoUrl
+        || (!hasNonYouTubeUrl ? findActiveYouTubeUrlInMessages(existingMessages) : '');
+
       // Automatic Google Maps & Places resolution inside chat when user asks about location/places
       let inlineMapData = null;
       let mapsGroundingNote = '';
-      const mapsIntent = detectLocationOrPlaceIntent(trimmed);
+      const isWebsiteBuilderTurn = Boolean(settings.websiteBuilder && !resolvedYouTubeVideoUrl);
+      const mapsIntent = (resolvedYouTubeVideoUrl || isWebsiteBuilderTurn)
+        ? { isMapsQuery: false }
+        : detectLocationOrPlaceIntent(trimmed);
       if (mapsIntent.isMapsQuery) {
         let userLocation = null;
         let locationDenied = false;
@@ -1724,6 +1859,9 @@ export default function App() {
 
       const baseSystemText = extraSystemInstruction || settings.systemInstruction.trim();
       const systemText = [baseSystemText, mapsGroundingNote].filter(Boolean).join('\n\n');
+      const existingWebsiteProject = isWebsiteBuilderTurn
+        ? findLatestWebsiteProjectInMessages(existingMessages)
+        : null;
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1739,7 +1877,16 @@ export default function App() {
           plusPlusUsedCount: currentHydrogenUsed,
           hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
           deepThinking: settings.deepThinking,
-          smartCode: Boolean(settings.smartCode)
+          smartCode: Boolean(settings.smartCode),
+          bugFixer: Boolean(settings.bugFixer),
+          ...(isWebsiteBuilderTurn ? { websiteBuilder: true } : {}),
+          ...(isWebsiteBuilderTurn && existingWebsiteProject?.files?.length
+            ? { existingWebsiteFiles: existingWebsiteProject.files }
+            : {}),
+          ...(resolvedYouTubeVideoUrl ? { youtubeVideoUrl: resolvedYouTubeVideoUrl } : {}),
+          ...(resolvedYouTubeVideoUrl && requestedYoutubeSummaryMode
+            ? { youtubeSummaryMode: requestedYoutubeSummaryMode }
+            : {})
         })
       });
 
@@ -1922,6 +2069,7 @@ export default function App() {
         id: createId('msg'),
         role: 'assistant',
         content: replyText,
+        ...(data?.websiteProject ? { websiteProject: data.websiteProject } : {}),
         ...(safeSources.length > 0 ? { sources: safeSources } : {}),
         ...(inlineMapData ? { mapData: inlineMapData } : {}),
         ...(safeMapMeta ? { mapMeta: safeMapMeta } : {}),
@@ -1958,6 +2106,761 @@ export default function App() {
     }
   }
 
+  function handleStopAgentTask() {
+    const activeRun = agentAbortRef.current;
+    if (!activeRun) return;
+    agentAbortRef.current = null;
+    try {
+      activeRun.controller.abort();
+    } catch {
+      // Ignore abort failures.
+    }
+    updateMessageInChat(
+      activeRun.chatId,
+      activeRun.messageId,
+      (m) => ({
+        ...m,
+        agentTask: m.agentTask
+          ? {
+              ...m.agentTask,
+              status: 'stopped',
+              steps: (Array.isArray(m.agentTask.steps) ? m.agentTask.steps : []).map((step) => (
+                step.status === 'running'
+                  ? { ...step, status: 'stopped', resultSummary: step.resultSummary || t.agentStopped }
+                  : step
+              ))
+            }
+          : m.agentTask
+      }),
+      { syncCloud: true }
+    );
+    setIsSending(false);
+  }
+
+  async function executeAgentTurn({ promptText, messageAttachments = [] }) {
+    if (userIsBannedRef.current) {
+      return { error: t.bannedScreenTitle };
+    }
+    const trimmed = typeof promptText === 'string' ? promptText.trim() : '';
+    if (!trimmed) return { error: t.genericError };
+
+    const nowMs = Date.now();
+    const todayKey = getLocalCalendarDateString(new Date(nowMs));
+    const userLimit = clampDailyLimit(userProfile?.dailyLimit || credits.dailyLimit);
+    let currentHydrogenUsed = getHydrogenUsedToday(new Date(nowMs));
+    let currentCredits;
+    if (currentUser?.uid && userProfile) {
+      const pq = getProfileHydrogenQuotaState(userProfile, todayKey, userLimit);
+      currentHydrogenUsed = pq.used;
+      currentCredits = {
+        ...normalizeCreditsState(credits, todayKey, nowMs, userLimit),
+        remaining: pq.remaining,
+        dailyLimit: pq.limit,
+        lastResetDate: todayKey
+      };
+    } else {
+      currentCredits = reconcileCreditsWithHydrogenQuota(
+        normalizeCreditsState(credits, todayKey, nowMs, userLimit),
+        userLimit
+      );
+    }
+    if (
+      currentCredits.remaining !== credits.remaining
+      || currentCredits.lastResetDate !== credits.lastResetDate
+      || currentCredits.cycleStartedAt !== credits.cycleStartedAt
+    ) {
+      setCredits(currentCredits);
+    }
+
+    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
+      usedCount: currentHydrogenUsed,
+      dailyLimit: userLimit
+    });
+    const useFallbackMode = activeModelTier === FAST_MODEL_TIER || hydrogenExhausted;
+
+    const now = Date.now();
+    const userMessage = {
+      id: createId('msg'),
+      role: 'user',
+      content: trimmed,
+      createdAt: now,
+      attachments: messageAttachments
+    };
+    const agentMessageId = createId('msg');
+    const initialAgentMessage = {
+      id: agentMessageId,
+      role: 'assistant',
+      content: '',
+      agentTask: {
+        goal: trimmed,
+        status: 'running',
+        maxSteps: AGENT_MAX_STEPS,
+        steps: [],
+        files: []
+      },
+      createdAt: now + 1
+    };
+
+    const ownerUid = currentUser.uid;
+    let targetChatId = activeChatIdRef.current;
+    const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
+    const existingMessages = currentChatObj?.messages || [];
+    let chatAfterInit = null;
+
+    if (!targetChatId || !currentChatObj) {
+      targetChatId = createId('chat');
+      activeChatIdRef.current = targetChatId;
+      const newChat = {
+        id: targetChatId,
+        title: trimmed.slice(0, 48) || t.defaultChatTitle,
+        createdAt: now,
+        updatedAt: now,
+        messages: [userMessage, initialAgentMessage]
+      };
+      chatAfterInit = newChat;
+      setChats((prev) => [newChat, ...prev]);
+      setActiveChatId(targetChatId);
+    } else {
+      chatAfterInit = {
+        ...currentChatObj,
+        updatedAt: now,
+        title: currentChatObj.messages.length === 0 ? trimmed.slice(0, 48) : currentChatObj.title,
+        messages: [...currentChatObj.messages, userMessage, initialAgentMessage]
+      };
+      setChats((prev) =>
+        prev.map((chat) => (chat.id === targetChatId ? chatAfterInit : chat))
+      );
+    }
+
+    if (chatAfterInit) {
+      syncChatToCloud(ownerUid, chatAfterInit);
+    }
+
+    const controller = new AbortController();
+    agentAbortRef.current = { controller, chatId: targetChatId, messageId: agentMessageId };
+    setIsSending(true);
+
+    try {
+      const historyPayload = buildChatHistoryPayload([...existingMessages, userMessage], 6);
+      if (hydrogenExhausted && activeModelTier !== FAST_MODEL_TIER) {
+        updateSetting('selectedModel', FAST_MODEL_TIER);
+      }
+
+      const response = await fetch('/api/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          goal: trimmed,
+          messages: historyPayload,
+          systemInstruction: settings.systemInstruction.trim() || undefined,
+          selectedModel: useFallbackMode ? FAST_MODEL_TIER : activeModelTier,
+          model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
+          useFallbackOnly: useFallbackMode,
+          plusPlusUsedCount: currentHydrogenUsed,
+          hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
+          deepThinking: settings.deepThinking,
+          maxSteps: AGENT_MAX_STEPS
+        })
+      });
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        const rawText = await response.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = {};
+        }
+        const serverErr = data?.error || data?.message || t.genericError;
+        if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
+          setGlobalCapacityExhausted(true);
+          throw new Error(t.globalQuotaExhaustedMessage);
+        }
+        throw new Error(serverErr);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalPayload = null;
+      let streamErrorPayload = null;
+
+      const applyStepUpdate = (incomingStep, incomingFile = null) => {
+        if (!incomingStep || typeof incomingStep !== 'object') return;
+        updateMessageInChat(targetChatId, agentMessageId, (m) => {
+          const prevTask = m.agentTask || {
+            goal: trimmed,
+            status: 'running',
+            maxSteps: AGENT_MAX_STEPS,
+            steps: [],
+            files: []
+          };
+          const prevSteps = Array.isArray(prevTask.steps) ? prevTask.steps : [];
+          const existingIdx = prevSteps.findIndex((s) => s.stepNumber === incomingStep.stepNumber);
+          const nextSteps = existingIdx >= 0
+            ? prevSteps.map((s, idx) => (idx === existingIdx ? incomingStep : s))
+            : [...prevSteps, incomingStep].sort((a, b) => a.stepNumber - b.stepNumber);
+
+          let nextFiles = Array.isArray(prevTask.files) ? prevTask.files : [];
+          if (incomingFile && typeof incomingFile === 'object') {
+            const existsFile = nextFiles.some((f) => (
+              (f.id && incomingFile.id && f.id === incomingFile.id)
+              || f.filename === incomingFile.filename
+            ));
+            nextFiles = existsFile
+              ? nextFiles.map((f) => (
+                ((f.id && incomingFile.id && f.id === incomingFile.id) || f.filename === incomingFile.filename)
+                  ? incomingFile
+                  : f
+              ))
+              : [...nextFiles, incomingFile];
+          }
+
+          return {
+            ...m,
+            agentTask: {
+              ...prevTask,
+              status: 'running',
+              steps: nextSteps,
+              files: nextFiles
+            }
+          };
+        });
+      };
+
+      const processEventChunk = (rawBlock) => {
+        const lines = rawBlock.split('\n');
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue;
+          let evt;
+          try {
+            evt = JSON.parse(jsonStr);
+          } catch {
+            continue;
+          }
+          if (evt.type === 'step_start') {
+            applyStepUpdate(evt.step);
+            scrollToBottom();
+          } else if (evt.type === 'step_result') {
+            applyStepUpdate(evt.step, evt.file || null);
+            scrollToBottom();
+          } else if (evt.type === 'final_report') {
+            finalPayload = evt;
+          } else if (evt.type === 'error') {
+            streamErrorPayload = evt;
+          }
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx !== -1) {
+          const block = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (block.trim()) {
+            processEventChunk(block);
+          }
+          sepIdx = buffer.indexOf('\n\n');
+        }
+      }
+      const trailing = (buffer + decoder.decode()).replace(/\r\n/g, '\n').trim();
+      if (trailing) {
+        processEventChunk(trailing);
+      }
+
+      if (streamErrorPayload) {
+        if (isQuotaExhaustedResponse(streamErrorPayload.status || 0, streamErrorPayload, streamErrorPayload.error)) {
+          setGlobalCapacityExhausted(true);
+          throw new Error(t.globalQuotaExhaustedMessage);
+        }
+        throw new Error(streamErrorPayload.error || t.genericError);
+      }
+
+      if (controller.signal.aborted) {
+        return { stopped: true };
+      }
+
+      const reportText = typeof finalPayload?.report === 'string' && finalPayload.report.trim()
+        ? finalPayload.report.trim()
+        : '';
+      if (!finalPayload || !reportText) {
+        throw new Error(t.genericError);
+      }
+
+      updateMessageInChat(
+        targetChatId,
+        agentMessageId,
+        (m) => ({
+          ...m,
+          content: reportText,
+          agentTask: {
+            goal: trimmed,
+            status: 'completed',
+            maxSteps: AGENT_MAX_STEPS,
+            steps: Array.isArray(finalPayload.steps)
+              ? finalPayload.steps
+              : (m.agentTask?.steps || []),
+            files: Array.isArray(finalPayload.files)
+              ? finalPayload.files
+              : (m.agentTask?.files || [])
+          }
+        }),
+        { syncCloud: true }
+      );
+
+      const usedFallback = Boolean(finalPayload.usedFallback);
+      const primaryExhausted = Boolean(finalPayload.primaryCapacityExhausted);
+      const usedPlusPlus = finalPayload.model === GEMINI_HYDROGEN_MODEL_ID
+        || (!finalPayload.model && finalPayload.usedTier === SUPER_MODEL_TIER);
+      const resolvedModelId = finalPayload.model || (usedPlusPlus ? GEMINI_HYDROGEN_MODEL_ID : GEMINI_FALLBACK_LITE_MODEL_ID);
+      const consumedChars = calculateExchangeCharCount(trimmed, reportText);
+      setGlobalCapacityExhausted(primaryExhausted || (useFallbackMode && globalCapacityExhausted));
+
+      if (usedPlusPlus && finalPayload.quotaMeta) {
+        setDailyQuota((prev) => {
+          const base = prev || loadDailyQuotaState(undefined, QUOTA_STORAGE_KEY);
+          const next = applyMessageSendQuota(base, {
+            ...finalPayload.quotaMeta,
+            reachedModel: true,
+            succeeded: true,
+            charsCount: consumedChars
+          }, Date.now());
+          saveDailyQuotaState(next, undefined, QUOTA_STORAGE_KEY);
+          return next;
+        });
+      } else if (finalPayload.plusQuotaMeta) {
+        setPlusDailyQuota((prev) => {
+          const base = prev || loadDailyQuotaState(undefined, PLUS_QUOTA_STORAGE_KEY);
+          const next = applyMessageSendQuota(base, {
+            ...finalPayload.plusQuotaMeta,
+            quotaPerKey: finalPayload.plusQuotaMeta.quotaPerKey || PLUS_QUOTA_PER_KEY,
+            reachedModel: true,
+            succeeded: true,
+            charsCount: consumedChars
+          }, Date.now());
+          saveDailyQuotaState(next, undefined, PLUS_QUOTA_STORAGE_KEY);
+          return next;
+        });
+      }
+
+      if (currentUser?.uid) {
+        recordModelUsageInFirestore(usedPlusPlus ? SUPER_MODEL_TIER : FAST_MODEL_TIER, consumedChars)
+          .then((updatedQuotaDoc) => {
+            if (updatedQuotaDoc && userIsAdmin) {
+              setAdminQuotaAnalytics(updatedQuotaDoc);
+            }
+          })
+          .catch((quotaSyncErr) => {
+            console.error('Failed syncing agent model usage counter:', quotaSyncErr);
+          });
+      }
+
+      const canDeductHydrogenAttempt = shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
+        responseOk: true,
+        ok: true,
+        status: 200,
+        replyText: reportText,
+        usedFallback,
+        usedModel: resolvedModelId
+      });
+
+      if (canDeductHydrogenAttempt) {
+        if (currentUser?.uid && userProfile) {
+          const nextUsed = currentHydrogenUsed + 1;
+          const nextRemaining = Math.max(0, userLimit - nextUsed);
+          setUserProfile((prevProfile) => (prevProfile ? {
+            ...prevProfile,
+            hydrogenUsedCount: nextUsed,
+            hydrogenQuotaDate: todayKey,
+            remainingCredits: nextRemaining,
+            totalUsed: Math.max(0, Math.floor(Number(prevProfile.totalUsed) || 0)) + 1
+          } : prevProfile));
+          setCredits((prev) => {
+            const next = {
+              ...normalizeCreditsState(prev, todayKey, Date.now(), userLimit),
+              remaining: nextRemaining,
+              dailyLimit: userLimit,
+              lastResetDate: todayKey,
+              totalUsed: (Number(prev.totalUsed) || 0) + 1
+            };
+            saveCreditsState(next, getUserCreditsStorageKey(currentUser.uid));
+            return next;
+          });
+          if (nextUsed >= userLimit && activeModelTier !== FAST_MODEL_TIER) {
+            updateSetting('selectedModel', FAST_MODEL_TIER);
+          }
+          consumeUserCreditInFirestore(currentUser.uid, userProfile)
+            .then((committedFields) => {
+              if (committedFields) {
+                setUserProfile((prevProfile) => (prevProfile ? { ...prevProfile, ...committedFields } : prevProfile));
+              }
+            })
+            .catch((consumeErr) => {
+              console.error('Failed syncing consumed agent credit:', consumeErr);
+            });
+        } else {
+          const nextGuestUsed = incrementHydrogenUsedToday();
+          setCredits((prev) => {
+            const limit = clampDailyLimit(prev.dailyLimit);
+            const next = reconcileCreditsWithHydrogenQuota(
+              consumeOneCredit(prev, getLocalDateKey(), Date.now(), limit),
+              limit
+            );
+            saveCreditsState(next, getUserCreditsStorageKey(''));
+            return next;
+          });
+          if (nextGuestUsed >= userLimit && activeModelTier !== FAST_MODEL_TIER) {
+            updateSetting('selectedModel', FAST_MODEL_TIER);
+          }
+        }
+      }
+
+      scrollToBottom();
+      return { replyText: reportText };
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        updateMessageInChat(
+          targetChatId,
+          agentMessageId,
+          (m) => ({
+            ...m,
+            agentTask: m.agentTask
+              ? {
+                  ...m.agentTask,
+                  status: 'stopped',
+                  steps: (Array.isArray(m.agentTask.steps) ? m.agentTask.steps : []).map((step) => (
+                    step.status === 'running'
+                      ? { ...step, status: 'stopped', resultSummary: step.resultSummary || t.agentStopped }
+                      : step
+                  ))
+                }
+              : m.agentTask
+          }),
+          { syncCloud: true }
+        );
+        return { stopped: true };
+      }
+
+      const rawMsg = err instanceof Error && err.message ? err.message : t.genericError;
+      const friendlyMsg = isQuotaExhaustedResponse(0, null, rawMsg)
+        ? t.globalQuotaExhaustedMessage
+        : rawMsg;
+      if (friendlyMsg === t.globalQuotaExhaustedMessage) {
+        setGlobalCapacityExhausted(true);
+      }
+      updateMessageInChat(
+        targetChatId,
+        agentMessageId,
+        (m) => ({
+          ...m,
+          content: m.content || friendlyMsg,
+          agentTask: m.agentTask
+            ? {
+                ...m.agentTask,
+                status: 'error',
+                steps: (Array.isArray(m.agentTask.steps) ? m.agentTask.steps : []).map((step) => (
+                  step.status === 'running'
+                    ? { ...step, status: 'error', resultSummary: step.resultSummary || friendlyMsg }
+                    : step
+                ))
+              }
+            : m.agentTask
+        }),
+        { syncCloud: true }
+      );
+      setError(friendlyMsg);
+      return { error: friendlyMsg };
+    } finally {
+      if (agentAbortRef.current?.controller === controller) {
+        agentAbortRef.current = null;
+      }
+      setIsSending(false);
+    }
+  }
+
+  function handleCancelVideoWait() {
+    const active = videoPollRef.current;
+    if (active) {
+      active.cancelled = true;
+      if (active.timerId) {
+        window.clearTimeout(active.timerId);
+        active.timerId = null;
+      }
+      active.abortController?.abort();
+      updateMessageInChat(
+        active.chatId,
+        active.messageId,
+        (m) => (m.videoTask ? { ...m, videoTask: { ...m.videoTask, status: 'cancelled' } } : m),
+        { syncCloud: true }
+      );
+      videoPollRef.current = null;
+    } else if (activeChatId) {
+      const pendingVideoMsg = messages.find(
+        (m) => m?.videoTask?.status === 'submitting' || m?.videoTask?.status === 'polling'
+      );
+      if (pendingVideoMsg) {
+        updateMessageInChat(
+          activeChatId,
+          pendingVideoMsg.id,
+          (m) => (m.videoTask ? { ...m, videoTask: { ...m.videoTask, status: 'cancelled' } } : m),
+          { syncCloud: true }
+        );
+      }
+    }
+    setIsSending(false);
+  }
+
+  async function executeVideoTurn({ promptText = '', outgoingAttachments = [], messageAttachments = [] }) {
+    const trimmed = typeof promptText === 'string' ? promptText.trim() : '';
+    const imagePayload = extractImageAttachmentForVideo(messageAttachments)
+      || extractImageAttachmentForVideo(outgoingAttachments);
+    if (!trimmed && !imagePayload) return { error: t.videoFailedNotice };
+    if (userIsBannedRef.current) return { error: t.bannedScreenTitle };
+
+    const chatTitleSeed = trimmed || imagePayload?.name || t.videoMode;
+    const now = Date.now();
+    const userMessage = {
+      id: createId('msg'),
+      role: 'user',
+      content: trimmed || t.videoImageAttachedHint,
+      createdAt: now,
+      attachments: messageAttachments
+    };
+    const videoMessageId = createId('msg');
+    const initialVideoMessage = {
+      id: videoMessageId,
+      role: 'assistant',
+      content: '',
+      videoTask: {
+        interactionId: '',
+        prompt: trimmed,
+        aspectRatio: videoAspectRatio,
+        duration: videoDuration,
+        hasImageInput: Boolean(imagePayload),
+        status: 'submitting',
+        pollCount: 0,
+        model: VIDEO_MODEL_ID,
+        mimeType: 'video/mp4',
+        createdAt: now
+      },
+      createdAt: now + 1
+    };
+
+    const ownerUid = currentUser.uid;
+    let targetChatId = activeChatIdRef.current;
+    const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
+    let chatAfterInit = null;
+
+    if (!targetChatId || !currentChatObj) {
+      targetChatId = createId('chat');
+      activeChatIdRef.current = targetChatId;
+      const newChat = {
+        id: targetChatId,
+        title: chatTitleSeed.slice(0, 48) || t.defaultChatTitle,
+        createdAt: now,
+        updatedAt: now,
+        messages: [userMessage, initialVideoMessage]
+      };
+      chatAfterInit = newChat;
+      setChats((prev) => [newChat, ...prev]);
+      setActiveChatId(targetChatId);
+    } else {
+      chatAfterInit = {
+        ...currentChatObj,
+        updatedAt: now,
+        title: currentChatObj.messages.length === 0 ? chatTitleSeed.slice(0, 48) : currentChatObj.title,
+        messages: [...currentChatObj.messages, userMessage, initialVideoMessage]
+      };
+      setChats((prev) =>
+        prev.map((chat) => (chat.id === targetChatId ? chatAfterInit : chat))
+      );
+    }
+
+    if (chatAfterInit) {
+      syncChatToCloud(ownerUid, chatAfterInit);
+    }
+
+    if (videoPollRef.current) {
+      videoPollRef.current.cancelled = true;
+      if (videoPollRef.current.timerId) {
+        window.clearTimeout(videoPollRef.current.timerId);
+      }
+      videoPollRef.current.abortController?.abort();
+    }
+
+    const startController = new AbortController();
+    const pollState = {
+      cancelled: false,
+      timerId: null,
+      abortController: startController,
+      chatId: targetChatId,
+      messageId: videoMessageId
+    };
+    videoPollRef.current = pollState;
+    setIsSending(true);
+    scrollToBottom();
+
+    try {
+      const startRes = await fetch('/api/video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: startController.signal,
+        body: JSON.stringify({
+          prompt: trimmed,
+          aspectRatio: videoAspectRatio,
+          duration: videoDuration,
+          image: imagePayload
+            ? { mimeType: imagePayload.mimeType, data: imagePayload.data }
+            : undefined
+        })
+      });
+
+      const startData = await startRes.json().catch(() => ({}));
+      if (!startRes.ok || !startData?.ok || !startData?.interactionId) {
+        throw new Error(startData?.error || startData?.message || t.videoFailedNotice);
+      }
+
+      if (pollState.cancelled) return { cancelled: true };
+
+      const interactionId = startData.interactionId;
+      let pollCount = 0;
+
+      updateMessageInChat(
+        targetChatId,
+        videoMessageId,
+        (m) => (m.videoTask
+          ? {
+              ...m,
+              videoTask: {
+                ...m.videoTask,
+                interactionId,
+                status: 'polling',
+                pollCount
+              }
+            }
+          : m),
+        { syncCloud: true }
+      );
+
+      while (!pollState.cancelled) {
+        if (Date.now() - now > VIDEO_MAX_WAIT_MS) {
+          throw new Error(t.videoFailedNotice);
+        }
+
+        await new Promise((resolve) => {
+          pollState.timerId = window.setTimeout(() => {
+            pollState.timerId = null;
+            resolve();
+          }, VIDEO_POLL_INTERVAL_MS);
+        });
+
+        if (pollState.cancelled) {
+          return { cancelled: true };
+        }
+
+        pollCount += 1;
+        const pollController = new AbortController();
+        pollState.abortController = pollController;
+
+        const pollRes = await fetch(`/api/video?id=${encodeURIComponent(interactionId)}`, {
+          cache: 'no-store',
+          signal: pollController.signal
+        });
+        const pollData = await pollRes.json().catch(() => ({}));
+
+        if (pollState.cancelled) {
+          return { cancelled: true };
+        }
+
+        if (!pollRes.ok || pollData?.ok === false) {
+          throw new Error(pollData?.error || pollData?.message || t.videoFailedNotice);
+        }
+
+        if (pollData?.status === 'completed') {
+          const completedVideoUrl = pollData.videoUrl || `/api/video?id=${encodeURIComponent(interactionId)}&raw=1`;
+          updateMessageInChat(
+            targetChatId,
+            videoMessageId,
+            (m) => (m.videoTask
+              ? {
+                  ...m,
+                  videoTask: {
+                    ...m.videoTask,
+                    interactionId,
+                    status: 'completed',
+                    pollCount,
+                    videoUrl: completedVideoUrl,
+                    mimeType: pollData.mimeType || 'video/mp4',
+                    completedAt: Date.now()
+                  }
+                }
+              : m),
+            { syncCloud: true }
+          );
+          scrollToBottom();
+          return { videoUrl: completedVideoUrl };
+        }
+
+        updateMessageInChat(targetChatId, videoMessageId, (m) => (
+          m.videoTask
+            ? {
+                ...m,
+                videoTask: {
+                  ...m.videoTask,
+                  interactionId,
+                  status: 'polling',
+                  pollCount
+                }
+              }
+            : m
+        ));
+      }
+
+      return { cancelled: true };
+    } catch (err) {
+      if (pollState.cancelled || err?.name === 'AbortError') {
+        updateMessageInChat(
+          targetChatId,
+          videoMessageId,
+          (m) => (m.videoTask ? { ...m, videoTask: { ...m.videoTask, status: 'cancelled' } } : m),
+          { syncCloud: true }
+        );
+        return { cancelled: true };
+      }
+
+      const rawMsg = err instanceof Error && err.message ? err.message : t.videoFailedNotice;
+      updateMessageInChat(
+        targetChatId,
+        videoMessageId,
+        (m) => (m.videoTask
+          ? {
+              ...m,
+              videoTask: {
+                ...m.videoTask,
+                status: 'failed',
+                errorMessage: rawMsg
+              }
+            }
+          : m),
+        { syncCloud: true }
+      );
+      setError(rawMsg);
+      return { error: rawMsg };
+    } finally {
+      if (videoPollRef.current === pollState) {
+        videoPollRef.current = null;
+      }
+      setIsSending(false);
+    }
+  }
+
   function handleOpenVoiceCall() {
     if (userIsBanned) return;
     if (isListening) {
@@ -1983,6 +2886,51 @@ export default function App() {
     });
   }
 
+  async function handleSummarizeYouTubeVideo() {
+    if (userIsBanned || isSending) return;
+    if (isListening) {
+      stopVoiceDictation(true);
+    }
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      setIsOnline(false);
+      setError(t.offlineSendError);
+      return;
+    }
+    if (!currentUser) {
+      openAuthDialog('login', t.authRequiredToSend);
+      return;
+    }
+    if (!detectedYouTubeLink.hasYouTubeLink) return;
+    if (!detectedYouTubeLink.valid) {
+      setError(detectedYouTubeLink.errorMessage);
+      return;
+    }
+
+    const outgoingAttachments = attachments.map(({ mimeType, data }) => ({ mimeType, data }));
+    const messageAttachments = attachments.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
+    const summaryPrompt = buildYouTubeSummaryPrompt({
+      mode: youtubeSummaryMode,
+      canonicalUrl: detectedYouTubeLink.canonicalUrl,
+      customText: detectedYouTubeLink.remainingText,
+      langCode: langMeta.code
+    });
+
+    if (imageMode) {
+      setImageMode(false);
+    }
+    setInput('');
+    setAttachments([]);
+    setError('');
+
+    await executeChatTurn({
+      promptText: summaryPrompt,
+      outgoingAttachments,
+      messageAttachments,
+      youtubeVideoUrl: detectedYouTubeLink.canonicalUrl,
+      youtubeSummaryMode
+    });
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     if (userIsBanned) return;
@@ -2003,13 +2951,31 @@ export default function App() {
       return;
     }
 
-    const wantsImage = imageMode || (!settings.smartCode && trimmed && isImageGenerationRequest(trimmed));
+    if (detectedYouTubeLink.hasYouTubeLink && !detectedYouTubeLink.valid) {
+      setError(detectedYouTubeLink.errorMessage);
+      return;
+    }
+
+    const wantsImage = !detectedYouTubeLink.hasYouTubeLink
+      && !videoMode
+      && !settings.websiteBuilder
+      && !settings.agentMode
+      && (imageMode || (!settings.smartCode && !settings.bugFixer && trimmed && isImageGenerationRequest(trimmed)));
 
     const outgoingAttachments = attachments.map(({ mimeType, data }) => ({ mimeType, data }));
     const messageAttachments = attachments.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
     setInput('');
     setAttachments([]);
     setError('');
+
+    if (videoMode && !detectedYouTubeLink.hasYouTubeLink) {
+      await executeVideoTurn({
+        promptText: trimmed,
+        outgoingAttachments,
+        messageAttachments
+      });
+      return;
+    }
 
     if (wantsImage && trimmed) {
       const userText = trimmed;
@@ -2184,10 +3150,24 @@ export default function App() {
       return;
     }
 
+    if (settings.agentMode && !detectedYouTubeLink.hasYouTubeLink && trimmed) {
+      await executeAgentTurn({
+        promptText: trimmed,
+        messageAttachments
+      });
+      return;
+    }
+
     await executeChatTurn({
       promptText: trimmed,
       outgoingAttachments,
-      messageAttachments
+      messageAttachments,
+      ...(detectedYouTubeLink.valid
+        ? {
+            youtubeVideoUrl: detectedYouTubeLink.canonicalUrl,
+            youtubeSummaryMode: detectedYouTubeLink.remainingText ? undefined : youtubeSummaryMode
+          }
+        : {})
     });
   }
 
@@ -2658,7 +3638,7 @@ export default function App() {
           ) : (
             <div className="message-list">
               {messages
-                .filter((msg) => msg.type === 'image' || Boolean(msg.content?.trim()) || Boolean(msg.mapData || msg.mapMeta) || (Array.isArray(msg.attachments) && msg.attachments.length > 0))
+                .filter((msg) => msg.type === 'image' || Boolean(msg.content?.trim()) || Boolean(msg.agentTask) || Boolean(msg.videoTask) || Boolean(msg.websiteProject?.files?.length) || Boolean(msg.mapData || msg.mapMeta) || (Array.isArray(msg.attachments) && msg.attachments.length > 0))
                 .map((msg) => (
                 <div
                   key={msg.id}
@@ -2717,11 +3697,36 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <MessageContent
-                          content={msg.content}
-                          copyLabel={t.copyCode}
-                          copiedLabel={t.codeCopied}
-                        />
+                        {msg.role === 'assistant' && msg.agentTask && (
+                          <AgentTimelineCard
+                            task={msg.agentTask}
+                            langCode={langMeta.code}
+                            t={t}
+                            onStop={msg.agentTask.status === 'running' ? handleStopAgentTask : undefined}
+                          />
+                        )}
+                        {msg.role === 'assistant' && msg.videoTask && (
+                          <VideoGenerationCard
+                            task={msg.videoTask}
+                            t={t}
+                            onCancel={(msg.videoTask.status === 'submitting' || msg.videoTask.status === 'polling')
+                              ? handleCancelVideoWait
+                              : undefined}
+                          />
+                        )}
+                        {Boolean(msg.content?.trim()) && (
+                          <MessageContent
+                            content={msg.content}
+                            copyLabel={t.copyCode}
+                            copiedLabel={t.codeCopied}
+                          />
+                        )}
+                        {msg.role === 'assistant' && msg.websiteProject?.files?.length > 0 && (
+                          <WebsiteBuilderCard
+                            project={msg.websiteProject}
+                            t={t}
+                          />
+                        )}
                         {msg.role === 'assistant' && (msg.mapData || msg.mapMeta) && mapsApiKey && (
                           <InlineChatMapCard
                             apiKey={mapsApiKey}
@@ -2761,12 +3766,20 @@ export default function App() {
                             </div>
                           );
                         })()}
+                        {msg.role === 'assistant' && Boolean(msg.content?.trim()) && (
+                          <MessageAudioPlayer
+                            messageId={msg.id}
+                            text={msg.content}
+                            langCode={langMeta.code}
+                            t={t}
+                          />
+                        )}
                       </>
                     )}
                   </div>
                 </div>
               ))}
-              {isSending && (
+              {isSending && !hasRunningAgentMessage && !hasWaitingVideoMessage && (
                 <div className="message-row message-assistant">
                   <img className="message-avatar" src="/logo.png?v=6" alt="Plus AI" width="30" height="30" />
                   <div className="message-bubble typing-bubble">
@@ -2887,6 +3900,100 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              data-testid="bug-fixer-button"
+              className={`bug-fixer-button ${settings.bugFixer ? 'bug-fixer-active' : ''}`}
+              aria-pressed={Boolean(settings.bugFixer)}
+              onClick={() => {
+                const next = !settings.bugFixer;
+                updateSetting('bugFixer', next);
+                if (next && imageMode) {
+                  setImageMode(false);
+                }
+                if (next && videoMode) {
+                  setVideoMode(false);
+                }
+                if (next && settings.websiteBuilder) {
+                  updateSetting('websiteBuilder', false);
+                }
+                if (next && settings.agentMode) {
+                  updateSetting('agentMode', false);
+                }
+              }}
+            >
+              <BugFixerIcon />
+              <span>{t.bugFixer}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="website-builder-button"
+              className={`bug-fixer-button website-builder-button ${settings.websiteBuilder ? 'bug-fixer-active' : ''}`}
+              aria-pressed={Boolean(settings.websiteBuilder)}
+              onClick={() => {
+                const next = !settings.websiteBuilder;
+                updateSetting('websiteBuilder', next);
+                if (next) {
+                  if (imageMode) setImageMode(false);
+                  if (videoMode) setVideoMode(false);
+                  if (settings.smartCode) updateSetting('smartCode', false);
+                  if (settings.bugFixer) updateSetting('bugFixer', false);
+                  if (settings.agentMode) updateSetting('agentMode', false);
+                }
+              }}
+            >
+              <WebsiteBuilderIcon />
+              <span>{t.websiteBuilder}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="agent-mode-button"
+              className={`bug-fixer-button agent-mode-button ${settings.agentMode ? 'bug-fixer-active' : ''}`}
+              aria-pressed={Boolean(settings.agentMode)}
+              onClick={() => {
+                const next = !settings.agentMode;
+                updateSetting('agentMode', next);
+                if (next) {
+                  if (imageMode) setImageMode(false);
+                  if (videoMode) setVideoMode(false);
+                  if (settings.smartCode) updateSetting('smartCode', false);
+                  if (settings.bugFixer) updateSetting('bugFixer', false);
+                  if (settings.websiteBuilder) updateSetting('websiteBuilder', false);
+                }
+              }}
+            >
+              <AgentModeIcon />
+              <span>{t.agentMode}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="video-mode-button"
+              className={`bug-fixer-button video-mode-button ${videoMode ? 'bug-fixer-active' : ''}`}
+              aria-pressed={videoMode}
+              onClick={() => {
+                const next = !videoMode;
+                setVideoMode(next);
+                if (next) {
+                  if (imageMode) setImageMode(false);
+                  if (settings.smartCode || settings.bugFixer || settings.websiteBuilder || settings.agentMode) {
+                    setSettings((prev) => normalizeSettings({
+                      ...prev,
+                      smartCode: false,
+                      bugFixer: false,
+                      websiteBuilder: false,
+                      agentMode: false
+                    }));
+                  }
+                }
+              }}
+            >
+              <VideoModeIcon />
+              <span>{t.videoMode}</span>
+            </button>
           </div>
 
           {isListening && (
@@ -2902,6 +4009,111 @@ export default function App() {
               >
                 {t.voiceStop}
               </button>
+            </div>
+          )}
+
+          {detectedYouTubeLink.hasYouTubeLink && (
+            <div className="youtube-summary-bar" data-testid="youtube-summary-bar">
+              <div className="youtube-summary-top">
+                <button
+                  type="button"
+                  className="youtube-summarize-button"
+                  data-testid="youtube-summarize-button"
+                  disabled={isSending}
+                  onClick={handleSummarizeYouTubeVideo}
+                >
+                  <YouTubeVideoIcon />
+                  <span>{t.youtubeSummarizeBtn}</span>
+                </button>
+                {!detectedYouTubeLink.valid && (
+                  <span className="youtube-invalid-hint" data-testid="youtube-invalid-hint">
+                    {t.youtubeInvalidLinkHint}
+                  </span>
+                )}
+              </div>
+
+              <div className="youtube-mode-list" role="group" aria-label={t.youtubeSummarizeBtn}>
+                {YOUTUBE_SUMMARY_MODES.map((modeOption) => {
+                  const active = youtubeSummaryMode === modeOption.id;
+                  return (
+                    <button
+                      key={modeOption.id}
+                      type="button"
+                      data-testid={`youtube-mode-${modeOption.id}`}
+                      className={`youtube-mode-chip ${active ? 'youtube-mode-chip-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setYoutubeSummaryMode(modeOption.id)}
+                    >
+                      {t[modeOption.labelKey]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {videoMode && (
+            <div className="video-options-bar" data-testid="video-options-bar">
+              <div className="video-paid-notice" data-testid="video-paid-notice" role="note">
+                {t.videoPaidNotice}
+              </div>
+
+              <div className="video-controls-row">
+                <div className="video-control-group" role="group" aria-label={t.videoAspectRatioLabel}>
+                  <span className="video-control-label">{t.videoAspectRatioLabel}:</span>
+                  {VIDEO_ASPECT_RATIOS.map((ratio) => {
+                    const active = videoAspectRatio === ratio;
+                    const ratioTestId = ratio === '9:16' ? 'video-ratio-9-16' : 'video-ratio-16-9';
+                    return (
+                      <button
+                        key={ratio}
+                        type="button"
+                        data-testid={ratioTestId}
+                        className={`video-option-chip ${active ? 'video-option-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setVideoAspectRatio(ratio)}
+                      >
+                        {ratio === '9:16' ? t.videoAspectPortrait : t.videoAspectLandscape}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="video-control-group" role="group" aria-label={t.videoDurationLabel}>
+                  <span className="video-control-label">{t.videoDurationLabel}:</span>
+                  {VIDEO_DURATION_OPTIONS.map((dur) => {
+                    const active = videoDuration === dur;
+                    return (
+                      <button
+                        key={dur}
+                        type="button"
+                        data-testid={`video-duration-${dur}`}
+                        className={`video-option-chip ${active ? 'video-option-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setVideoDuration(dur)}
+                      >
+                        <span dir="ltr">{dur}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="video-image-upload-btn"
+                  className="video-option-chip video-image-btn"
+                  onClick={() => imageInputRef.current?.click()}
+                >
+                  <ImageCreateIcon />
+                  <span>{t.videoImageUploadLabel}</span>
+                </button>
+              </div>
+
+              {hasPendingVideoImage && (
+                <div className="video-image-hint" data-testid="video-image-hint">
+                  {t.videoImageAttachedHint}
+                </div>
+              )}
             </div>
           )}
 
@@ -2963,9 +4175,17 @@ export default function App() {
               placeholder={
                 !isOnline
                   ? t.offlinePlaceholder
-                  : (imageMode
-                    ? t.imagePlaceholder
-                    : (settings.smartCode ? t.smartCodePlaceholder : t.placeholder))
+                  : (videoMode
+                    ? t.videoModePlaceholder
+                    : (imageMode
+                      ? t.imagePlaceholder
+                      : (settings.agentMode
+                        ? t.agentModePlaceholder
+                        : (settings.websiteBuilder
+                          ? t.websiteBuilderPlaceholder
+                          : (settings.bugFixer
+                            ? t.bugFixerPlaceholder
+                            : (settings.smartCode ? t.smartCodePlaceholder : t.placeholder))))))
               }
             />
 
@@ -3009,13 +4229,23 @@ export default function App() {
               className={`deep-thinking-button image-mode-button ${imageMode ? 'deep-thinking-active' : ''}`}
               aria-pressed={imageMode}
               onClick={() => {
-                setImageMode((prev) => {
-                  const next = !prev;
-                  if (next && settings.smartCode) {
-                    updateSetting('smartCode', false);
-                  }
-                  return next;
-                });
+                const next = !imageMode;
+                setImageMode(next);
+                if (next && settings.smartCode) {
+                  updateSetting('smartCode', false);
+                }
+                if (next && videoMode) {
+                  setVideoMode(false);
+                }
+                if (next && settings.bugFixer) {
+                  updateSetting('bugFixer', false);
+                }
+                if (next && settings.websiteBuilder) {
+                  updateSetting('websiteBuilder', false);
+                }
+                if (next && settings.agentMode) {
+                  updateSetting('agentMode', false);
+                }
               }}
             >
               <ImageCreateIcon />
@@ -3032,6 +4262,15 @@ export default function App() {
                 updateSetting('smartCode', next);
                 if (next && imageMode) {
                   setImageMode(false);
+                }
+                if (next && videoMode) {
+                  setVideoMode(false);
+                }
+                if (next && settings.websiteBuilder) {
+                  updateSetting('websiteBuilder', false);
+                }
+                if (next && settings.agentMode) {
+                  updateSetting('agentMode', false);
                 }
               }}
             >

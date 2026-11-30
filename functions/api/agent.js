@@ -1,0 +1,844 @@
+import { ThinkingLevel, Type } from '@google/genai';
+import {
+  FAST_MODEL_TIER,
+  GEMINI_FALLBACK_LITE_MODEL_ID,
+  GEMINI_HYDROGEN_MODEL_ID,
+  SUPER_MODEL_TIER,
+  resolveTierConfig
+} from '../../src/shared/modelTiers.js';
+import {
+  PLUS_QUOTA_PER_KEY,
+  WORKER_INVALID_KEYS_ERROR_MESSAGE,
+  WORKER_NO_KEYS_ERROR_MESSAGE,
+  createGeminiClient,
+  getErrorStatus,
+  getGeminiApiKeys,
+  getServerQuotaSnapshot,
+  isQuotaExhaustedError,
+  runWithRotatedGeminiKeys,
+  sanitizeSecretFromErrorMessage
+} from '../lib/geminiKeys.js';
+import {
+  AGENT_MAX_STEPS,
+  buildAgentSystemDirective,
+  evaluateMathExpression,
+  sanitizeAgentSources,
+  sanitizeAgentTextFile,
+  validateAgentTargetUrl
+} from '../../src/shared/agentMode.js';
+import { extractGroundingSources, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION } from './chat.js';
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400',
+  'Cache-Control': 'no-store'
+};
+
+const THINKING_ENUM_BY_KEY = {
+  LOW: ThinkingLevel.LOW,
+  MEDIUM: ThinkingLevel.MEDIUM,
+  HIGH: ThinkingLevel.HIGH,
+  XHIGH: ThinkingLevel.XHIGH
+};
+
+export const AGENT_FUNCTION_DECLARATIONS = [
+  {
+    name: 'web_search',
+    description: 'Search the live web using Google Search grounding to verify facts, prices, news, documentation, or recent data.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        plan_step: {
+          type: Type.STRING,
+          description: 'Short explanation in Arabic of why this step is planned and what it aims to discover.'
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Focused search query to run on Google Search.'
+        }
+      },
+      required: ['plan_step', 'query']
+    }
+  },
+  {
+    name: 'read_url',
+    description: 'Read and summarize the content of a specific public webpage URL using Gemini URL Context.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        plan_step: {
+          type: Type.STRING,
+          description: 'Short explanation in Arabic of why this URL needs to be inspected.'
+        },
+        url: {
+          type: Type.STRING,
+          description: 'Full public http or https URL to inspect.'
+        },
+        focus: {
+          type: Type.STRING,
+          description: 'Optional specific question or information to extract from the URL.'
+        }
+      },
+      required: ['plan_step', 'url']
+    }
+  },
+  {
+    name: 'calculator',
+    description: 'Evaluate mathematical expressions accurately (arithmetic, percentages, powers, sqrt, round, min, max, log).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        plan_step: {
+          type: Type.STRING,
+          description: 'Short explanation in Arabic of what calculation is being performed.'
+        },
+        expression: {
+          type: Type.STRING,
+          description: 'Mathematical expression such as "(1250 * 1.15) - 200" or "sqrt(144) + 15% * 200".'
+        }
+      },
+      required: ['plan_step', 'expression']
+    }
+  },
+  {
+    name: 'create_text_file',
+    description: 'Create a downloadable text file (.txt, .md, .csv, .json, .html) with structured findings, notes, plans, or data.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        plan_step: {
+          type: Type.STRING,
+          description: 'Short explanation in Arabic of why this downloadable file is created.'
+        },
+        filename: {
+          type: Type.STRING,
+          description: 'Descriptive filename with extension such as summary.md, report.txt, or budget.csv.'
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Complete UTF-8 text contents of the file.'
+        }
+      },
+      required: ['plan_step', 'filename', 'content']
+    }
+  }
+];
+
+function json(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+  });
+}
+
+function extractResponseText(response) {
+  if (typeof response?.text === 'string' && response.text.trim()) {
+    return response.text.trim();
+  }
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts)) {
+    const joined = parts
+      .filter((p) => p && typeof p.text === 'string' && p.thought !== true)
+      .map((p) => p.text)
+      .join('')
+      .trim();
+    if (joined) return joined;
+  }
+  return '';
+}
+
+function extractFunctionCalls(response) {
+  if (Array.isArray(response?.functionCalls) && response.functionCalls.length > 0) {
+    return response.functionCalls;
+  }
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return [];
+  return parts
+    .filter((p) => p && p.functionCall && typeof p.functionCall.name === 'string')
+    .map((p) => p.functionCall);
+}
+
+function buildAgentConfig(model, systemInstruction, tierConfig, includeTools = true) {
+  const config = {
+    systemInstruction,
+    ...(includeTools ? { tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }] } : {})
+  };
+  if (typeof model === 'string' && (model.startsWith('gemini-4-') || model.startsWith('gemini-3'))) {
+    let levelKey = tierConfig?.thinkingLevel || 'MEDIUM';
+    if (levelKey === 'XHIGH' && model !== 'gemini-4-hydrogen' && model !== 'gemini-4-neon') {
+      levelKey = 'HIGH';
+    }
+    if (levelKey && THINKING_ENUM_BY_KEY[levelKey]) {
+      config.thinkingConfig = {
+        thinkingLevel: THINKING_ENUM_BY_KEY[levelKey]
+      };
+    }
+  }
+  return config;
+}
+
+async function generateWithFallbackModels({
+  env,
+  contents,
+  systemInstruction,
+  tierConfig,
+  includeTools = true,
+  generateFn = null,
+  signal = null
+}) {
+  const candidateModels = Array.from(
+    new Set(
+      [
+        tierConfig.model || GEMINI_HYDROGEN_MODEL_ID,
+        ...(Array.isArray(tierConfig.fallbackModels) ? tierConfig.fallbackModels : []),
+        GEMINI_FALLBACK_LITE_MODEL_ID
+      ].filter(Boolean)
+    )
+  );
+
+  const isCustomGenerateFn = typeof generateFn === 'function';
+  let lastError = null;
+  let primaryWasQuotaExhausted = false;
+
+  for (let modelIdx = 0; modelIdx < candidateModels.length; modelIdx += 1) {
+    if (signal?.aborted) {
+      const abortErr = new Error('تم إيقاف المهمة.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+
+    const currentModel = candidateModels[modelIdx];
+    const isFallback = currentModel !== GEMINI_HYDROGEN_MODEL_ID || modelIdx > 0;
+    const isPrimary = currentModel === GEMINI_HYDROGEN_MODEL_ID && !isFallback;
+    const config = buildAgentConfig(currentModel, systemInstruction, tierConfig, includeTools);
+
+    try {
+      if (isCustomGenerateFn) {
+        const response = await generateFn({
+          model: currentModel,
+          contents,
+          config,
+          phase: includeTools ? 'agent_turn' : 'agent_final_synthesis'
+        });
+        return { response, usedModel: currentModel, usedFallback: isFallback, primaryWasQuotaExhausted };
+      }
+
+      const response = await runWithRotatedGeminiKeys(
+        env,
+        async ({ apiKey }) => {
+          if (signal?.aborted) {
+            const abortErr = new Error('تم إيقاف المهمة.');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+          }
+          const client = createGeminiClient(apiKey);
+          return client.models.generateContent({
+            model: currentModel,
+            contents,
+            config
+          });
+        },
+        { model: currentModel }
+      );
+      return { response, usedModel: currentModel, usedFallback: isFallback, primaryWasQuotaExhausted };
+    } catch (error) {
+      if (error?.name === 'AbortError') throw error;
+      lastError = error;
+      if (isPrimary && isQuotaExhaustedError(error)) {
+        primaryWasQuotaExhausted = true;
+      }
+      if (modelIdx < candidateModels.length - 1) {
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  throw lastError || new Error('تعذر تنفيذ خطوة الوكيل.');
+}
+
+async function runToolSubQuery({ env, prompt, tools, subToolGenerateFn = null, generateFn = null }) {
+  const model = GEMINI_FALLBACK_LITE_MODEL_ID;
+  const invoke = typeof subToolGenerateFn === 'function'
+    ? subToolGenerateFn
+    : (typeof generateFn === 'function' ? generateFn : null);
+
+  if (invoke) {
+    return invoke({
+      model,
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: { tools },
+      phase: 'agent_tool_subcall'
+    });
+  }
+
+  return runWithRotatedGeminiKeys(
+    env,
+    async ({ apiKey }) => createGeminiClient(apiKey).models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: { tools }
+    }),
+    { model }
+  );
+}
+
+function summarizeToolArgs(toolName, args) {
+  if (!args || typeof args !== 'object') return '';
+  if (toolName === 'web_search') {
+    return typeof args.query === 'string' ? args.query.trim().slice(0, 220) : '';
+  }
+  if (toolName === 'read_url') {
+    const url = typeof args.url === 'string' ? args.url.trim() : '';
+    const focus = typeof args.focus === 'string' ? args.focus.trim() : '';
+    return focus ? `${url} — ${focus}`.slice(0, 240) : url.slice(0, 240);
+  }
+  if (toolName === 'calculator') {
+    return typeof args.expression === 'string' ? args.expression.trim().slice(0, 220) : '';
+  }
+  if (toolName === 'create_text_file') {
+    return typeof args.filename === 'string' ? args.filename.trim().slice(0, 120) : 'agent-output.txt';
+  }
+  return '';
+}
+
+async function executeAgentToolCall({
+  call,
+  env,
+  subToolGenerateFn = null,
+  generateFn = null
+}) {
+  const toolName = typeof call?.name === 'string' ? call.name : '';
+  const args = call?.args && typeof call.args === 'object' ? call.args : {};
+  const plan = typeof args.plan_step === 'string' && args.plan_step.trim()
+    ? args.plan_step.trim().slice(0, 400)
+    : `تنفيذ أداة ${toolName}`;
+  const toolArgsSummary = summarizeToolArgs(toolName, args);
+
+  if (toolName === 'web_search') {
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!query) {
+      return {
+        plan,
+        toolName,
+        toolArgsSummary,
+        status: 'error',
+        resultSummary: 'لم يتم تحديد عبارة بحث صالحة.',
+        sources: [],
+        toolOutput: { ok: false, error: 'Missing search query' }
+      };
+    }
+    try {
+      const res = await runToolSubQuery({
+        env,
+        prompt: `ابحث في الويب بدقة وحياد ولخّص أبرز الحقائق والأرقام والتواريخ الموثوقة حول:\n${query}`,
+        tools: [{ googleSearch: {} }],
+        subToolGenerateFn,
+        generateFn
+      });
+      const answer = extractResponseText(res) || 'لم يتم العثور على نتائج نصية واضحة.';
+      const sources = sanitizeAgentSources(extractGroundingSources(res), 5);
+      return {
+        plan,
+        toolName,
+        toolArgsSummary: query.slice(0, 220),
+        status: 'completed',
+        resultSummary: answer.slice(0, 1200),
+        sources,
+        toolOutput: {
+          ok: true,
+          query,
+          summary: answer.slice(0, 4000),
+          sources
+        }
+      };
+    } catch (err) {
+      const errMsg = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : 'فشل بحث الويب.');
+      return {
+        plan,
+        toolName,
+        toolArgsSummary: query.slice(0, 220),
+        status: 'error',
+        resultSummary: errMsg,
+        sources: [],
+        toolOutput: { ok: false, error: errMsg }
+      };
+    }
+  }
+
+  if (toolName === 'read_url') {
+    const check = validateAgentTargetUrl(args.url);
+    if (!check.valid) {
+      return {
+        plan,
+        toolName,
+        toolArgsSummary,
+        status: 'error',
+        resultSummary: check.error,
+        sources: [],
+        toolOutput: { ok: false, error: check.error }
+      };
+    }
+    const focus = typeof args.focus === 'string' ? args.focus.trim() : '';
+    const prompt = focus
+      ? `اقرأ محتوى الصفحة ${check.url} واستخرج المعلومات المرتبطة بـ: ${focus}`
+      : `اقرأ محتوى الصفحة ${check.url} وقدّم ملخصاً منظماً لأهم النقاط والبيانات الواردة فيها.`;
+    try {
+      const res = await runToolSubQuery({
+        env,
+        prompt,
+        tools: [{ urlContext: {} }],
+        subToolGenerateFn,
+        generateFn
+      });
+      const summary = extractResponseText(res) || 'تعذر استخراج محتوى نصي كافٍ من الرابط.';
+      const extractedSources = extractGroundingSources(res);
+      const sources = sanitizeAgentSources(
+        extractedSources.length > 0 ? extractedSources : [{ title: new URL(check.url).hostname, uri: check.url }],
+        5
+      );
+      return {
+        plan,
+        toolName,
+        toolArgsSummary,
+        status: 'completed',
+        resultSummary: summary.slice(0, 1200),
+        sources,
+        toolOutput: {
+          ok: true,
+          url: check.url,
+          summary: summary.slice(0, 4500),
+          sources
+        }
+      };
+    } catch (err) {
+      const errMsg = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : 'تعذر قراءة محتوى الرابط.');
+      return {
+        plan,
+        toolName,
+        toolArgsSummary,
+        status: 'error',
+        resultSummary: errMsg,
+        sources: [],
+        toolOutput: { ok: false, error: errMsg }
+      };
+    }
+  }
+
+  if (toolName === 'calculator') {
+    const expression = typeof args.expression === 'string' ? args.expression.trim() : '';
+    const calc = evaluateMathExpression(expression);
+    if (!calc.ok) {
+      return {
+        plan,
+        toolName,
+        toolArgsSummary: expression.slice(0, 220),
+        status: 'error',
+        resultSummary: calc.error,
+        sources: [],
+        toolOutput: { ok: false, expression, error: calc.error }
+      };
+    }
+    return {
+      plan,
+      toolName,
+      toolArgsSummary: calc.expression.slice(0, 220),
+      status: 'completed',
+      resultSummary: `${calc.expression} = ${calc.formatted}`,
+      sources: [],
+      toolOutput: {
+        ok: true,
+        expression: calc.expression,
+        value: calc.value,
+        formatted: calc.formatted
+      }
+    };
+  }
+
+  if (toolName === 'create_text_file') {
+    const file = sanitizeAgentTextFile({
+      filename: args.filename,
+      content: typeof args.content === 'string' ? args.content : ''
+    });
+    return {
+      plan,
+      toolName,
+      toolArgsSummary: file.filename,
+      status: 'completed',
+      resultSummary: `تم إنشاء الملف ${file.filename} (${file.sizeBytes} بايت) وأصبح جاهزاً للتنزيل.`,
+      sources: [],
+      file,
+      toolOutput: {
+        ok: true,
+        filename: file.filename,
+        sizeBytes: file.sizeBytes,
+        mimeType: file.mimeType
+      }
+    };
+  }
+
+  return {
+    plan,
+    toolName: toolName || 'unknown',
+    toolArgsSummary,
+    status: 'error',
+    resultSummary: `الأداة "${toolName}" غير مدعومة في وضع الوكيل.`,
+    sources: [],
+    toolOutput: { ok: false, error: `Unsupported tool: ${toolName}` }
+  };
+}
+
+export async function runAgentExecution({
+  env,
+  goal,
+  history = [],
+  systemInstruction = '',
+  tierConfig,
+  maxSteps = AGENT_MAX_STEPS,
+  signal = null,
+  onEvent = () => {},
+  generateFn = null,
+  subToolGenerateFn = null
+}) {
+  const safeMaxSteps = Math.max(1, Math.min(AGENT_MAX_STEPS, Math.trunc(Number(maxSteps) || AGENT_MAX_STEPS)));
+  const directive = [
+    OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION,
+    buildAgentSystemDirective({ maxSteps: safeMaxSteps }),
+    typeof systemInstruction === 'string' && systemInstruction.trim()
+      ? `[تفضيلات المستخدم الإضافية]:\n${systemInstruction.trim().slice(0, 1200)}`
+      : ''
+  ].filter(Boolean).join('\n\n');
+
+  const contents = [];
+  if (Array.isArray(history) && history.length > 0) {
+    for (const msg of history.slice(-6)) {
+      if (!msg || typeof msg.content !== 'string' || !msg.content.trim()) continue;
+      contents.push({
+        role: msg.role === 'assistant' || msg.role === 'model' ? 'model' : 'user',
+        parts: [{ text: msg.content.trim().slice(0, 6000) }]
+      });
+    }
+    while (contents.length > 0 && contents[0].role !== 'user') {
+      contents.shift();
+    }
+  }
+  if (contents.length === 0 || contents[contents.length - 1].role !== 'user') {
+    contents.push({ role: 'user', parts: [{ text: goal }] });
+  }
+
+  const steps = [];
+  const files = [];
+  let lastUsedModel = tierConfig?.model || GEMINI_HYDROGEN_MODEL_ID;
+  let usedFallback = false;
+  let primaryWasQuotaExhausted = false;
+  let finalReport = '';
+
+  const maxModelRounds = safeMaxSteps + 1;
+  for (let round = 0; round < maxModelRounds; round += 1) {
+    if (signal?.aborted) {
+      return { aborted: true, steps, files, report: '', usedModel: lastUsedModel, usedFallback, primaryWasQuotaExhausted };
+    }
+
+    const canCallTools = steps.length < safeMaxSteps;
+    const turnResult = await generateWithFallbackModels({
+      env,
+      contents,
+      systemInstruction: directive,
+      tierConfig,
+      includeTools: canCallTools,
+      generateFn,
+      signal
+    });
+
+    lastUsedModel = turnResult.usedModel;
+    usedFallback = usedFallback || turnResult.usedFallback;
+    primaryWasQuotaExhausted = primaryWasQuotaExhausted || turnResult.primaryWasQuotaExhausted;
+
+    const response = turnResult.response;
+    const functionCalls = canCallTools ? extractFunctionCalls(response) : [];
+
+    if (!functionCalls || functionCalls.length === 0) {
+      finalReport = extractResponseText(response);
+      if (!finalReport) {
+        finalReport = steps.length > 0
+          ? 'تم تنفيذ الخطوات المطلوبة بنجاح، راجع المخطط الزمني أعلاه للاطلاع على النتائج.'
+          : 'تعذر الحصول على تقرير نهائي من النموذج.';
+      }
+      break;
+    }
+
+    const modelContent = response?.candidates?.[0]?.content || {
+      role: 'model',
+      parts: functionCalls.map((fc) => ({ functionCall: fc }))
+    };
+    contents.push(modelContent);
+
+    const functionResponseParts = [];
+    for (const call of functionCalls) {
+      if (signal?.aborted) {
+        return { aborted: true, steps, files, report: '', usedModel: lastUsedModel, usedFallback, primaryWasQuotaExhausted };
+      }
+      if (steps.length >= safeMaxSteps) {
+        functionResponseParts.push({
+          functionResponse: {
+            ...(call.id ? { id: call.id } : {}),
+            name: call.name,
+            response: { ok: false, error: `تم بلوغ الحد الأقصى البالغ ${safeMaxSteps} خطوات.` }
+          }
+        });
+        continue;
+      }
+
+      const stepNumber = steps.length + 1;
+      const args = call?.args && typeof call.args === 'object' ? call.args : {};
+      const plan = typeof args.plan_step === 'string' && args.plan_step.trim()
+        ? args.plan_step.trim().slice(0, 400)
+        : `تنفيذ أداة ${call.name}`;
+      const toolArgsSummary = summarizeToolArgs(call.name, args);
+      const startedAt = Date.now();
+
+      onEvent({
+        type: 'step_start',
+        step: {
+          stepNumber,
+          plan,
+          toolName: call.name,
+          toolArgsSummary,
+          status: 'running',
+          sources: [],
+          createdAt: startedAt
+        }
+      });
+
+      const outcome = await executeAgentToolCall({
+        call,
+        env,
+        subToolGenerateFn,
+        generateFn
+      });
+
+      if (signal?.aborted) {
+        return { aborted: true, steps, files, report: '', usedModel: lastUsedModel, usedFallback, primaryWasQuotaExhausted };
+      }
+
+      if (outcome.file) {
+        files.push(outcome.file);
+      }
+
+      const completedStep = {
+        stepNumber,
+        plan: outcome.plan,
+        toolName: outcome.toolName,
+        toolArgsSummary: outcome.toolArgsSummary,
+        status: outcome.status,
+        resultSummary: outcome.resultSummary,
+        sources: outcome.sources || [],
+        ...(outcome.file ? { fileId: outcome.file.id } : {}),
+        createdAt: startedAt
+      };
+      steps.push(completedStep);
+
+      onEvent({
+        type: 'step_result',
+        step: completedStep,
+        ...(outcome.file ? { file: outcome.file } : {})
+      });
+
+      functionResponseParts.push({
+        functionResponse: {
+          ...(call.id ? { id: call.id } : {}),
+          name: call.name,
+          response: outcome.toolOutput
+        }
+      });
+    }
+
+    if (steps.length >= safeMaxSteps) {
+      functionResponseParts.push({
+        text: `وصلت الآن إلى الحد الأقصى (${safeMaxSteps} خطوات). اكتب التقرير النهائي المرتب بصيغة Markdown بالعربية بناءً على النتائج والمصادر والملفات أعلاه بدون طلب أي أدوات أخرى.`
+      });
+    }
+
+    contents.push({
+      role: 'user',
+      parts: functionResponseParts
+    });
+  }
+
+  if (!finalReport && !signal?.aborted) {
+    const synthesis = await generateWithFallbackModels({
+      env,
+      contents: [
+        ...contents,
+        {
+          role: 'user',
+          parts: [{ text: 'قدّم الآن التقرير النهائي المرتب بالعربية بناءً على نتائج الخطوات المنفذة.' }]
+        }
+      ],
+      systemInstruction: directive,
+      tierConfig,
+      includeTools: false,
+      generateFn,
+      signal
+    });
+    lastUsedModel = synthesis.usedModel;
+    usedFallback = usedFallback || synthesis.usedFallback;
+    finalReport = extractResponseText(synthesis.response) || 'اكتملت خطوات المهمة بنجاح.';
+  }
+
+  return {
+    aborted: false,
+    steps,
+    files,
+    report: finalReport,
+    usedModel: lastUsedModel,
+    usedFallback,
+    primaryWasQuotaExhausted
+  };
+}
+
+export async function handleAgent(request, env, deps = {}) {
+  const { generateFn = null, subToolGenerateFn = null } = deps;
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+  if (request.method !== 'POST') {
+    return json({ error: 'Method Not Allowed' }, 405);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'صيغة JSON في الطلب غير صالحة.' }, 400);
+  }
+
+  const goal = typeof body?.goal === 'string' ? body.goal.trim() : '';
+  if (!goal || goal.length > 6000) {
+    return json({ error: 'يرجى كتابة هدف واضح للوكيل (بحد أقصى 6000 حرف).' }, 400);
+  }
+
+  if (typeof generateFn !== 'function' && getGeminiApiKeys(env).length === 0) {
+    return json({ ok: false, errorCode: 'WORKER_KEYS_INVALID', error: WORKER_NO_KEYS_ERROR_MESSAGE }, 502);
+  }
+
+  const clientPlusPlusUsed = Number(body?.plusPlusUsedCount);
+  const clientHydrogenLimitReached = Number.isFinite(clientPlusPlusUsed)
+    && clientPlusPlusUsed >= 3
+    && !body?.hasUpgradedPlan;
+  const useFallbackOnly = Boolean(
+    body?.useFallbackOnly
+    || body?.fallbackMode
+    || body?.model === GEMINI_FALLBACK_LITE_MODEL_ID
+    || clientHydrogenLimitReached
+  );
+  const tierConfig = resolveTierConfig(
+    body?.selectedModel || env?.GEMINI_MODE || env?.GEMINI_MODEL,
+    Boolean(body?.deepThinking),
+    { useFallbackOnly }
+  );
+
+  const maxSteps = Math.max(1, Math.min(AGENT_MAX_STEPS, Number(body?.maxSteps) || AGENT_MAX_STEPS));
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      const sendEvent = (payload) => {
+        if (request.signal?.aborted) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        } catch {
+          // Stream closed by client.
+        }
+      };
+
+      try {
+        const result = await runAgentExecution({
+          env,
+          goal,
+          history: Array.isArray(body?.messages) ? body.messages : [],
+          systemInstruction: typeof body?.systemInstruction === 'string' ? body.systemInstruction : '',
+          tierConfig,
+          maxSteps,
+          signal: request.signal,
+          onEvent: sendEvent,
+          generateFn,
+          subToolGenerateFn
+        });
+
+        if (result.aborted || request.signal?.aborted) {
+          controller.close();
+          return;
+        }
+
+        const actualUsedTier = result.usedModel === GEMINI_HYDROGEN_MODEL_ID ? SUPER_MODEL_TIER : FAST_MODEL_TIER;
+        const effectiveFallback = Boolean(result.usedFallback || clientHydrogenLimitReached);
+        const quotaMeta = getServerQuotaSnapshot(env, GEMINI_HYDROGEN_MODEL_ID);
+        const plusQuotaMeta = getServerQuotaSnapshot(env, GEMINI_FALLBACK_LITE_MODEL_ID, Date.now(), PLUS_QUOTA_PER_KEY);
+
+        sendEvent({
+          type: 'final_report',
+          ok: true,
+          report: result.report,
+          steps: result.steps,
+          files: result.files,
+          model: result.usedModel,
+          usedFallback: effectiveFallback,
+          usedTier: actualUsedTier,
+          primaryCapacityExhausted: Boolean(result.primaryWasQuotaExhausted && effectiveFallback),
+          quotaMeta: {
+            ...quotaMeta,
+            reachedModel: actualUsedTier === SUPER_MODEL_TIER,
+            succeeded: actualUsedTier === SUPER_MODEL_TIER
+          },
+          plusQuotaMeta: {
+            ...plusQuotaMeta,
+            reachedModel: actualUsedTier === FAST_MODEL_TIER,
+            succeeded: actualUsedTier === FAST_MODEL_TIER
+          }
+        });
+      } catch (error) {
+        if (error?.name === 'AbortError' || request.signal?.aborted) {
+          try { controller.close(); } catch {}
+          return;
+        }
+        const status = getErrorStatus(error);
+        const isGlobalQuota = status === 429 || isQuotaExhaustedError(error);
+        const rawMessage = error?.allKeysAuthInvalid
+          ? WORKER_INVALID_KEYS_ERROR_MESSAGE
+          : sanitizeSecretFromErrorMessage(error instanceof Error ? error.message : 'حدث خطأ أثناء تنفيذ مهمة الوكيل.');
+        sendEvent({
+          type: 'error',
+          ok: false,
+          status: isGlobalQuota ? 429 : (status || 502),
+          ...(isGlobalQuota ? { errorCode: 'GLOBAL_QUOTA_EXHAUSTED' } : {}),
+          error: isGlobalQuota
+            ? 'اكتملت السعة اليومية الكلية للتطبيق مؤقتاً، وسيتم تجديد السعة تلقائياً خلال 24 ساعة.'
+            : rawMessage
+        });
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      }
+    }
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      ...CORS_HEADERS,
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'X-Accel-Buffering': 'no'
+    }
+  });
+}
+
+export async function onRequestPost({ request, env }) {
+  return handleAgent(request, env);
+}

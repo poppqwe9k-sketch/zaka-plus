@@ -1,4 +1,4 @@
-import { ThinkingLevel } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import {
   FAST_MODEL_TIER,
   GEMINI_FALLBACK_LITE_MODEL_ID,
@@ -26,9 +26,24 @@ import {
 } from '../lib/geminiKeys.js';
 import {
   analyzeMultiPlatformSearchIntent,
-  buildMultiPlatformSearchDirective
+  buildMultiPlatformSearchDirective,
+  extractUrlsFromText
 } from '../../src/shared/searchIntent.js';
 import { buildSmartCodeDirective } from '../../src/shared/smartCode.js';
+import { buildBugFixerDirective } from '../../src/shared/bugFixer.js';
+import {
+  buildYouTubeSystemDirective,
+  classifyYouTubeVideoError,
+  detectYouTubeLinkInText,
+  findActiveYouTubeUrlInMessages,
+  validateAndNormalizeYouTubeUrl
+} from '../../src/shared/youtubeSummary.js';
+import {
+  buildWebsiteBuilderSystemDirective,
+  buildWebsiteEditUserPrompt,
+  parseWebsiteBuilderResponse,
+  sanitizeWebsiteFiles
+} from '../../src/shared/websiteBuilder.js';
 
 const MAX_MESSAGES = 10;
 const MAX_MESSAGE_LENGTH = 12000;
@@ -55,13 +70,30 @@ export const OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION = `أنت المساعد الر
 3. التعامل مع الرسائل والحدود:
 - أجب بدقة وفائدة ضمن نطاق المحادثة، وإذا كان الطلب غير واضح اطلب توضيحاً مختصراً دون تسريب أي بيانات تقنية حساسة.`;
 
-export function buildEffectiveSystemInstruction(clientSystemInstruction, searchPlan = null, smartCode = false) {
+export function buildEffectiveSystemInstruction(
+  clientSystemInstruction,
+  searchPlan = null,
+  smartCode = false,
+  bugFixer = false,
+  youtubeDirective = '',
+  websiteBuilderDirective = ''
+) {
   const searchDirective = buildMultiPlatformSearchDirective(searchPlan);
   const smartCodeDirective = buildSmartCodeDirective(Boolean(smartCode));
+  const bugFixerDirective = buildBugFixerDirective(Boolean(bugFixer));
   const trimmedUserPref = typeof clientSystemInstruction === 'string'
     ? clientSystemInstruction.trim().slice(0, 2200)
     : '';
   const parts = [OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION];
+  if (websiteBuilderDirective) {
+    parts.push(websiteBuilderDirective);
+  }
+  if (youtubeDirective) {
+    parts.push(youtubeDirective);
+  }
+  if (bugFixerDirective) {
+    parts.push(bugFixerDirective);
+  }
   if (smartCodeDirective) {
     parts.push(smartCodeDirective);
   }
@@ -73,6 +105,38 @@ export function buildEffectiveSystemInstruction(clientSystemInstruction, searchP
   }
   return parts.join('\n\n');
 }
+
+const WEBSITE_BUILDER_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: 'Short descriptive website title.'
+    },
+    summary: {
+      type: Type.STRING,
+      description: 'Concise Arabic summary describing the built or updated website.'
+    },
+    files: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          path: {
+            type: Type.STRING,
+            description: 'Relative file path such as index.html, style.css, script.js.'
+          },
+          content: {
+            type: Type.STRING,
+            description: 'Complete file contents without placeholders or truncation.'
+          }
+        },
+        required: ['path', 'content']
+      }
+    }
+  },
+  required: ['title', 'summary', 'files']
+};
 
 const THINKING_ENUM_BY_KEY = {
   LOW: ThinkingLevel.LOW,
@@ -149,6 +213,13 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
     ? (useUrlContext ? [{ googleSearch: {} }, { urlContext: {} }] : [{ googleSearch: {} }])
     : null;
 
+  const responseFormatConfig = tierConfig?.responseMimeType
+    ? {
+        responseMimeType: tierConfig.responseMimeType,
+        ...(tierConfig?.responseSchema ? { responseSchema: tierConfig.responseSchema } : {})
+      }
+    : {};
+
   if (typeof model === 'string' && (model.startsWith('gemini-4-') || model.startsWith('gemini-3'))) {
     let levelKey = !isFallback ? tierConfig.thinkingLevel : null;
     if (levelKey === 'XHIGH' && model !== 'gemini-4-hydrogen' && model !== 'gemini-4-neon') {
@@ -156,7 +227,8 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
     }
     const config = {
       ...(systemInstruction ? { systemInstruction } : {}),
-      ...(tools ? { tools } : {})
+      ...(tools ? { tools } : {}),
+      ...responseFormatConfig
     };
     if (levelKey && THINKING_ENUM_BY_KEY[levelKey]) {
       config.thinkingConfig = {
@@ -171,7 +243,8 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
     : (tierConfig.thinkingBudget ?? null);
   const config = {
     ...(systemInstruction ? { systemInstruction } : {}),
-    ...(tools ? { tools } : {})
+    ...(tools ? { tools } : {}),
+    ...responseFormatConfig
   };
   if (typeof budget === 'number' && budget >= 0) {
     config.thinkingConfig = {
@@ -352,6 +425,47 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
     parts: [{ text: content }]
   }));
 
+  if (tierConfig?.youtubeVideo?.fileUri) {
+    const fileUri = tierConfig.youtubeVideo.fileUri;
+    let videoTurnIndex = -1;
+    const vidMatch = fileUri.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+    const videoId = vidMatch?.[1] || '';
+
+    for (let index = contents.length - 1; index >= 0; index -= 1) {
+      if (contents[index].role !== 'user') continue;
+      const textVal = contents[index].parts?.[0]?.text || '';
+      if ((videoId && textVal.includes(videoId)) || textVal.includes(fileUri)) {
+        videoTurnIndex = index;
+        break;
+      }
+    }
+    if (videoTurnIndex < 0) {
+      for (let index = contents.length - 1; index >= 0; index -= 1) {
+        if (contents[index].role === 'user') {
+          videoTurnIndex = index;
+          break;
+        }
+      }
+    }
+    if (videoTurnIndex >= 0) {
+      contents[videoTurnIndex].parts.unshift({
+        fileData: { fileUri }
+      });
+    }
+  }
+
+  if (Array.isArray(tierConfig?.websiteBuilderExistingFiles) && tierConfig.websiteBuilderExistingFiles.length > 0) {
+    for (let index = contents.length - 1; index >= 0; index -= 1) {
+      if (contents[index].role === 'user') {
+        const lastText = contents[index].parts?.[0]?.text || '';
+        contents[index].parts[0] = {
+          text: buildWebsiteEditUserPrompt(lastText, tierConfig.websiteBuilderExistingFiles)
+        };
+        break;
+      }
+    }
+  }
+
   if (attachments.length) {
     let lastUserIndex = -1;
     for (let index = contents.length - 1; index >= 0; index -= 1) {
@@ -458,6 +572,17 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
             quotaMeta: buildPrimaryQuotaMeta(!isFallback)
           };
         } catch (error) {
+          if (tierConfig?.youtubeVideo?.fileUri) {
+            const ytErr = classifyYouTubeVideoError(error);
+            if (ytErr) {
+              const videoErr = new Error(ytErr.message);
+              videoErr.status = ytErr.status;
+              videoErr.youtubeErrorCode = ytErr.code;
+              videoErr.isVideoContentError = true;
+              throw videoErr;
+            }
+          }
+
           modelError = error;
           lastError = error;
           if (!isAuthKeyError(error)) {
@@ -577,6 +702,31 @@ export async function handleChat(request, env, generateFn = null) {
   if (attachmentValidation.error) return json({ error: attachmentValidation.error }, 400);
 
   const rawClientInstruction = typeof body?.systemInstruction === 'string' ? body.systemInstruction : '';
+  const hasExplicitYouTubeUrl = typeof body?.youtubeVideoUrl === 'string' && body.youtubeVideoUrl.trim().length > 0;
+  let resolvedYouTubeUrl = '';
+  let isYouTubeFollowUp = false;
+
+  if (hasExplicitYouTubeUrl) {
+    const validatedYt = validateAndNormalizeYouTubeUrl(body.youtubeVideoUrl);
+    if (!validatedYt.valid) {
+      return json({
+        ok: false,
+        errorCode: validatedYt.errorCode,
+        error: validatedYt.errorMessage
+      }, 400);
+    }
+    resolvedYouTubeUrl = validatedYt.canonicalUrl;
+  } else {
+    const lastUserContent = validation.messages[validation.messages.length - 1]?.content || '';
+    const lastTurnUrls = extractUrlsFromText(lastUserContent);
+    const hasNonYouTubeUrlInLastTurn = lastTurnUrls.some((url) => !validateAndNormalizeYouTubeUrl(url).valid);
+    const historyYouTubeUrl = hasNonYouTubeUrlInLastTurn ? '' : findActiveYouTubeUrlInMessages(validation.messages);
+    if (historyYouTubeUrl) {
+      resolvedYouTubeUrl = historyYouTubeUrl;
+      isYouTubeFollowUp = !detectYouTubeLinkInText(lastUserContent).valid && validation.messages.length > 1;
+    }
+  }
+
   const hasMapsContext = Boolean(body?.hasMapsContext)
     || /\[بيانات خرائط Google|\[Live Google Maps context/.test(rawClientInstruction);
   const searchPlan = analyzeMultiPlatformSearchIntent(validation.messages, {
@@ -586,7 +736,23 @@ export async function handleChat(request, env, generateFn = null) {
     hasAttachments: attachmentValidation.attachments.length > 0
   });
   const smartCodeEnabled = Boolean(body?.smartCode);
-  const systemInstruction = buildEffectiveSystemInstruction(rawClientInstruction, searchPlan, smartCodeEnabled);
+  const bugFixerEnabled = Boolean(body?.bugFixer);
+  const websiteBuilderEnabled = Boolean(body?.websiteBuilder) && !resolvedYouTubeUrl;
+  const existingWebsiteFiles = websiteBuilderEnabled ? sanitizeWebsiteFiles(body?.existingWebsiteFiles) : [];
+  const websiteBuilderDirective = websiteBuilderEnabled
+    ? buildWebsiteBuilderSystemDirective({ hasExistingFiles: existingWebsiteFiles.length > 0 })
+    : '';
+  const youtubeDirective = resolvedYouTubeUrl
+    ? buildYouTubeSystemDirective(body?.youtubeSummaryMode, isYouTubeFollowUp)
+    : '';
+  const systemInstruction = buildEffectiveSystemInstruction(
+    rawClientInstruction,
+    searchPlan,
+    smartCodeEnabled,
+    bugFixerEnabled,
+    youtubeDirective,
+    websiteBuilderDirective
+  );
 
   const defaultModeOrModel = env?.GEMINI_MODE || env?.GEMINI_MODEL;
   const clientPlusPlusUsed = Number(body?.plusPlusUsedCount);
@@ -604,10 +770,31 @@ export async function handleChat(request, env, generateFn = null) {
     Boolean(body?.deepThinking),
     { useFallbackOnly }
   );
+  const disableToolsForSpecialMode = Boolean(resolvedYouTubeUrl || websiteBuilderEnabled);
   const tierConfig = {
     ...baseTierConfig,
-    enableGoogleSearch: searchPlan.useGoogleSearch,
-    enableUrlContext: searchPlan.useUrlContext
+    enableGoogleSearch: disableToolsForSpecialMode ? false : searchPlan.useGoogleSearch,
+    enableUrlContext: disableToolsForSpecialMode ? false : searchPlan.useUrlContext,
+    ...(resolvedYouTubeUrl
+      ? {
+          disableSearchTool: true,
+          disableUrlContext: true,
+          youtubeVideo: {
+            fileUri: resolvedYouTubeUrl,
+            isFollowUp: isYouTubeFollowUp,
+            mode: body?.youtubeSummaryMode || 'short'
+          }
+        }
+      : {}),
+    ...(websiteBuilderEnabled
+      ? {
+          disableSearchTool: true,
+          disableUrlContext: true,
+          responseMimeType: 'application/json',
+          responseSchema: WEBSITE_BUILDER_RESPONSE_SCHEMA,
+          websiteBuilderExistingFiles: existingWebsiteFiles
+        }
+      : {})
   };
 
   try {
@@ -626,6 +813,22 @@ export async function handleChat(request, env, generateFn = null) {
       tierConfig,
       generateFn
     );
+
+    let finalReply = reply;
+    let websiteProject = null;
+    if (websiteBuilderEnabled) {
+      const parsedSite = parseWebsiteBuilderResponse(reply);
+      if (!parsedSite.ok) {
+        return json({
+          ok: false,
+          errorCode: 'WEBSITE_PARSE_ERROR',
+          error: parsedSite.error
+        }, 422);
+      }
+      websiteProject = parsedSite.project;
+      finalReply = parsedSite.project.summary;
+    }
+
     const actualUsedTier = usedModel === GEMINI_HYDROGEN_MODEL_ID ? SUPER_MODEL_TIER : FAST_MODEL_TIER;
     const effectiveFallback = Boolean(usedFallback || clientHydrogenLimitReached);
     const plusQuotaMeta = {
@@ -633,10 +836,19 @@ export async function handleChat(request, env, generateFn = null) {
       reachedModel: actualUsedTier === FAST_MODEL_TIER,
       succeeded: actualUsedTier === FAST_MODEL_TIER
     };
+    const mergedSources = Array.isArray(sources) ? [...sources] : [];
+    if (
+      resolvedYouTubeUrl
+      && !isYouTubeFollowUp
+      && !mergedSources.some((src) => src?.uri === resolvedYouTubeUrl)
+    ) {
+      mergedSources.unshift({ title: 'YouTube Video', uri: resolvedYouTubeUrl });
+    }
     return json({
       ok: true,
-      reply,
-      sources: Array.isArray(sources) ? sources : [],
+      reply: finalReply,
+      ...(websiteProject ? { websiteProject } : {}),
+      sources: mergedSources,
       model: usedModel,
       requestedModel: tierConfig.model,
       usedFallback: effectiveFallback,
@@ -651,6 +863,13 @@ export async function handleChat(request, env, generateFn = null) {
       plusQuotaMeta
     });
   } catch (error) {
+    if (resolvedYouTubeUrl && error?.isVideoContentError) {
+      return json({
+        ok: false,
+        errorCode: error.youtubeErrorCode || 'VIDEO_GENERIC_ERROR',
+        error: error.message
+      }, error.status || 422);
+    }
     const parsedStatus = getErrorStatus(error);
     const rawStatus = parsedStatus >= 400 ? parsedStatus : 502;
     const isGlobalQuota = rawStatus === 429 || isQuotaExhaustedError(error);
