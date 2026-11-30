@@ -1,8 +1,42 @@
 // Offline mode: a small model that runs fully on the user's device (WebLLM + WebGPU).
 // The model is downloaded once, kept in the browser cache, and used only when there is no internet.
 
-export const OFFLINE_MODEL_ID = 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC';
+// Many phone GPUs don't support 16-bit shaders (shader-f16), so we pick a model the device can run.
+const MODEL_F16 = 'Qwen2.5-1.5B-Instruct-q4f16_1-MLC';
+const MODEL_F32 = 'Qwen2.5-0.5B-Instruct-q4f32_1-MLC';
 const OFFLINE_ENABLED_KEY = 'zaka-plus-offline-model-enabled';
+const OFFLINE_MODEL_KEY = 'zaka-plus-offline-model-id';
+
+let lastOfflineError = '';
+export function getLastOfflineError() {
+  return lastOfflineError;
+}
+
+async function pickModelId() {
+  try {
+    const saved = localStorage.getItem(OFFLINE_MODEL_KEY);
+    if (saved === MODEL_F16 || saved === MODEL_F32) return saved;
+  } catch {
+    // ignore
+  }
+  let modelId = MODEL_F32;
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('no-gpu-adapter');
+    if (adapter.features && adapter.features.has('shader-f16')) modelId = MODEL_F16;
+  } catch (err) {
+    if (err?.message === 'no-gpu-adapter') throw err;
+  }
+  return modelId;
+}
+
+function rememberModelId(modelId) {
+  try {
+    localStorage.setItem(OFFLINE_MODEL_KEY, modelId);
+  } catch {
+    // ignore
+  }
+}
 
 let enginePromise = null;
 let webllmModulePromise = null;
@@ -24,7 +58,7 @@ function loadWebLLM() {
 export const OFFLINE_TEXT = {
   ar: {
     sectionTitle: 'الوضع بدون إنترنت',
-    desc: 'نزّل نموذجاً صغيراً (حوالي 1 غيغا) يشتغل على جهازك حتى تكدر تسولف بدون إنترنت. أضعف من النموذج الأونلاين.',
+    desc: 'نزّل نموذجاً صغيراً (بين 300 ميغا و1 غيغا حسب جهازك) يشتغل على جهازك حتى تكدر تسولف بدون إنترنت. أضعف من النموذج الأونلاين.',
     download: 'تحميل النموذج',
     downloading: 'جاري التحميل…',
     ready: 'جاهز ✓ يشتغل تلقائياً عند انقطاع النت',
@@ -37,7 +71,7 @@ export const OFFLINE_TEXT = {
   },
   en: {
     sectionTitle: 'Offline mode',
-    desc: 'Download a small model (about 1 GB) that runs on your device so you can chat without internet. Weaker than the online model.',
+    desc: 'Download a small model (300 MB to 1 GB depending on your device) that runs on your device so you can chat without internet. Weaker than the online model.',
     download: 'Download model',
     downloading: 'Downloading…',
     ready: 'Ready ✓ used automatically when you are offline',
@@ -79,7 +113,7 @@ export async function isOfflineModelDownloaded() {
   if (!isWebGPUSupported()) return false;
   try {
     const webllm = await loadWebLLM();
-    return await webllm.hasModelInCache(OFFLINE_MODEL_ID);
+    return await webllm.hasModelInCache(await pickModelId());
   } catch {
     return false;
   }
@@ -91,22 +125,25 @@ export function loadOfflineEngine(onProgress) {
     return Promise.reject(new Error('webgpu-unsupported'));
   }
   if (!enginePromise) {
-    enginePromise = loadWebLLM()
-      .then((webllm) => webllm.CreateMLCEngine(OFFLINE_MODEL_ID, {
+    lastOfflineError = '';
+    enginePromise = (async () => {
+      const webllm = await loadWebLLM();
+      const modelId = await pickModelId();
+      const engine = await webllm.CreateMLCEngine(modelId, {
         initProgressCallback: (report) => {
           if (typeof onProgress === 'function') {
             onProgress(Math.round((report?.progress || 0) * 100));
           }
         }
-      }))
-      .then((engine) => {
-        setOfflineModelEnabled(true);
-        return engine;
-      })
-      .catch((err) => {
-        enginePromise = null;
-        throw err;
       });
+      rememberModelId(modelId);
+      setOfflineModelEnabled(true);
+      return engine;
+    })().catch((err) => {
+      enginePromise = null;
+      lastOfflineError = String(err?.message || err || '').slice(0, 300);
+      throw err;
+    });
   }
   return enginePromise;
 }
@@ -124,7 +161,12 @@ export async function deleteOfflineModel() {
   }
   try {
     const webllm = await loadWebLLM();
-    await webllm.deleteModelAllInfoInCache(OFFLINE_MODEL_ID);
+    await webllm.deleteModelAllInfoInCache(await pickModelId());
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(OFFLINE_MODEL_KEY);
   } catch {
     // ignore
   }

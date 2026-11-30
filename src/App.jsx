@@ -147,6 +147,7 @@ import { buildVoiceSystemInstruction } from './utils/voiceCall.js';
 import {
   deleteOfflineModel,
   generateOfflineReply,
+  getLastOfflineError,
   getOfflineText,
   isOfflineModelDownloaded,
   isOfflineModelEnabled,
@@ -614,7 +615,7 @@ export default function App() {
     } catch (err) {
       console.error('Offline model download failed:', err);
       setOfflineModel({
-        status: err?.message === 'webgpu-unsupported' ? 'unsupported' : 'error',
+        status: (err?.message === 'webgpu-unsupported' || err?.message === 'no-gpu-adapter') ? 'unsupported' : 'error',
         progress: 0
       });
     }
@@ -4452,7 +4453,12 @@ export default function App() {
                 <div className="settings-column">
                   <small>{offlineText.desc}</small>
                   {offlineModel.status === 'unsupported' && <small>{offlineText.unsupported}</small>}
-                  {offlineModel.status === 'error' && <small>{offlineText.failed}</small>}
+                  {offlineModel.status === 'error' && (
+                    <small>
+                      {offlineText.failed}
+                      {getLastOfflineError() ? ` (${getLastOfflineError()})` : ''}
+                    </small>
+                  )}
                   {offlineModel.status === 'downloading' && (
                     <>
                       <small>{offlineText.downloading} {offlineModel.progress}%</small>
