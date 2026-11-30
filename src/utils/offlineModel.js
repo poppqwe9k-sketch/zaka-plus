@@ -42,17 +42,69 @@ let enginePromise = null;
 let webllmModulePromise = null;
 
 // Loaded from a CDN (not bundled) so the project's lockfile stays unchanged.
-// The service worker caches this file after the first load, so it also works offline.
-export const WEBLLM_CDN_URL = 'https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm';
+// The service worker caches these files after the first load, so they also work offline.
+const WEBLLM_URLS = [
+  'https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm',
+  'https://esm.sh/@mlc-ai/web-llm@0.2.79'
+];
 
 function loadWebLLM() {
   if (!webllmModulePromise) {
-    webllmModulePromise = import(/* @vite-ignore */ WEBLLM_CDN_URL).catch((err) => {
+    webllmModulePromise = (async () => {
+      let lastErr = null;
+      for (const url of WEBLLM_URLS) {
+        try {
+          return await import(/* @vite-ignore */ url);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw new Error(`library: ${lastErr?.message || lastErr}`);
+    })().catch((err) => {
       webllmModulePromise = null;
       throw err;
     });
   }
   return webllmModulePromise;
+}
+
+// Download sources. If the default servers (Hugging Face / GitHub) are blocked or
+// unreachable, we try mirrors.
+const OFFLINE_SOURCE_KEY = 'zaka-plus-offline-model-source';
+const SOURCES = ['default', 'mirror'];
+
+function buildAppConfig(webllm, source) {
+  const base = webllm.prebuiltAppConfig;
+  if (source !== 'mirror') return base;
+  return {
+    ...base,
+    model_list: base.model_list.map((m) => ({
+      ...m,
+      model: String(m.model).replace('https://huggingface.co/', 'https://hf-mirror.com/'),
+      model_lib: String(m.model_lib).replace(
+        'https://raw.githubusercontent.com/mlc-ai/binary-mlc-llm-libs/main/',
+        'https://cdn.jsdelivr.net/gh/mlc-ai/binary-mlc-llm-libs@main/'
+      )
+    }))
+  };
+}
+
+function getSavedSource() {
+  try {
+    const saved = localStorage.getItem(OFFLINE_SOURCE_KEY);
+    return SOURCES.includes(saved) ? saved : 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+function setSavedSource(source) {
+  try {
+    if (source) localStorage.setItem(OFFLINE_SOURCE_KEY, source);
+    else localStorage.removeItem(OFFLINE_SOURCE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export const OFFLINE_TEXT = {
@@ -113,7 +165,7 @@ export async function isOfflineModelDownloaded() {
   if (!isWebGPUSupported()) return false;
   try {
     const webllm = await loadWebLLM();
-    return await webllm.hasModelInCache(await pickModelId());
+    return await webllm.hasModelInCache(await pickModelId(), buildAppConfig(webllm, getSavedSource()));
   } catch {
     return false;
   }
@@ -129,16 +181,28 @@ export function loadOfflineEngine(onProgress) {
     enginePromise = (async () => {
       const webllm = await loadWebLLM();
       const modelId = await pickModelId();
-      const engine = await webllm.CreateMLCEngine(modelId, {
-        initProgressCallback: (report) => {
-          if (typeof onProgress === 'function') {
-            onProgress(Math.round((report?.progress || 0) * 100));
-          }
+      const saved = getSavedSource();
+      const order = [saved, ...SOURCES.filter((src) => src !== saved)];
+      const errors = [];
+      for (const source of order) {
+        try {
+          const engine = await webllm.CreateMLCEngine(modelId, {
+            appConfig: buildAppConfig(webllm, source),
+            initProgressCallback: (report) => {
+              if (typeof onProgress === 'function') {
+                onProgress(Math.round((report?.progress || 0) * 100));
+              }
+            }
+          });
+          setSavedSource(source);
+          rememberModelId(modelId);
+          setOfflineModelEnabled(true);
+          return engine;
+        } catch (err) {
+          errors.push(`${source}: ${err?.message || err}`);
         }
-      });
-      rememberModelId(modelId);
-      setOfflineModelEnabled(true);
-      return engine;
+      }
+      throw new Error(errors.join(' | '));
     })().catch((err) => {
       enginePromise = null;
       lastOfflineError = String(err?.message || err || '').slice(0, 300);
@@ -161,7 +225,7 @@ export async function deleteOfflineModel() {
   }
   try {
     const webllm = await loadWebLLM();
-    await webllm.deleteModelAllInfoInCache(await pickModelId());
+    await webllm.deleteModelAllInfoInCache(await pickModelId(), buildAppConfig(webllm, getSavedSource()));
   } catch {
     // ignore
   }
@@ -170,6 +234,7 @@ export async function deleteOfflineModel() {
   } catch {
     // ignore
   }
+  setSavedSource('');
 }
 
 /**
