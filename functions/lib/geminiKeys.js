@@ -195,21 +195,46 @@ export function getGeminiApiKeys(env) {
     source.GEMINI_API_KEY_5 ?? envFallback.GEMINI_API_KEY_5,
     source.GOOGLE_API_KEY ?? envFallback.GOOGLE_API_KEY,
     source.GOOGLE_GENERATIVE_AI_API_KEY ?? envFallback.GOOGLE_GENERATIVE_AI_API_KEY,
-    source.GOOGLE_GEMINI_API_KEY ?? envFallback.GOOGLE_GEMINI_API_KEY
+    source.GOOGLE_GEMINI_API_KEY ?? envFallback.GOOGLE_GEMINI_API_KEY,
+    source.API_KEY ?? envFallback.API_KEY,
+    source.API_KEYS ?? envFallback.API_KEYS,
+    source.API_KEY_1 ?? envFallback.API_KEY_1,
+    source.API_KEY_2 ?? envFallback.API_KEY_2,
+    source.API_KEY_3 ?? envFallback.API_KEY_3,
+    source.API_KEY_4 ?? envFallback.API_KEY_4,
+    source.API_KEY_5 ?? envFallback.API_KEY_5,
+    source.API_KEY_6 ?? envFallback.API_KEY_6,
+    source.API_KEY_7 ?? envFallback.API_KEY_7,
+    source.API_KEY_8 ?? envFallback.API_KEY_8,
+    source.API_KEY_9 ?? envFallback.API_KEY_9,
+    source.API_KEY_10 ?? envFallback.API_KEY_10,
+    source.API_KEY_11 ?? envFallback.API_KEY_11,
+    source.API_KEY_12 ?? envFallback.API_KEY_12,
+    source.API_KEY_13 ?? envFallback.API_KEY_13,
+    source.API_KEY_14 ?? envFallback.API_KEY_14,
+    source.API_KEY_15 ?? envFallback.API_KEY_15,
+    source.API_KEY_16 ?? envFallback.API_KEY_16,
+    source.API_KEY_17 ?? envFallback.API_KEY_17,
+    source.API_KEY_18 ?? envFallback.API_KEY_18,
+    source.API_KEY_19 ?? envFallback.API_KEY_19
   ].filter(Boolean);
 
   const modeCandidates = extractKeysFromRawValue(source.GEMINI_MODE ?? envFallback.GEMINI_MODE)
     .filter((k) => GOOGLE_API_KEY_PATTERN.test(k));
 
-  // Also capture any extra GEMINI_*KEY* or GOOGLE_*KEY* secrets (e.g. GEMINI_KEY_20, GEMINI_BACKUP_KEY)
+  // Also capture any extra GEMINI_*KEY*, GOOGLE_*KEY*, or API_KEY* secrets (e.g. GEMINI_KEY_20, API_KEY_20)
   const extraNamedValues = [];
   for (const obj of [source, envFallback]) {
     if (!obj || typeof obj !== 'object') continue;
     for (const [envName, envVal] of Object.entries(obj)) {
-      if (envName === 'GEMINI_KEYS' || envName === 'GEMINI_API_KEYS') continue;
+      if (envName === 'GEMINI_KEYS' || envName === 'GEMINI_API_KEYS' || envName === 'API_KEYS') continue;
       if (/FIREBASE|MAPS|CLOUD|STRIPE|OAUTH|VITE_/i.test(envName)) continue;
-      if (/^(?:GEMINI|GOOGLE)_.*(?:COUNT|INDEX|MODE|MODEL|ENABLED|URL|ENDPOINT|LIMIT|TIMEOUT|HOST|DOMAIN|PROJECT|ID)$/i.test(envName)) continue;
-      if (!/^(?:GEMINI|GOOGLE)_.*KEY/i.test(envName) && !/^GEMINI_?\d+$/i.test(envName)) continue;
+      if (/^(?:GEMINI|GOOGLE|API)_.*(?:COUNT|INDEX|MODE|MODEL|ENABLED|URL|ENDPOINT|LIMIT|TIMEOUT|HOST|DOMAIN|PROJECT|ID)$/i.test(envName)) continue;
+      if (
+        !/^(?:GEMINI|GOOGLE)_.*KEY/i.test(envName)
+        && !/^GEMINI_?\d+$/i.test(envName)
+        && !/^API_KEYS?(?:_\d+|_[A-Z0-9_]+)?$/i.test(envName)
+      ) continue;
       if (typeof envVal === 'string' && envVal.trim()) {
         extraNamedValues.push(envVal);
       }
@@ -475,7 +500,7 @@ export function sanitizeSecretFromErrorMessage(message) {
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
-    .replace(/\bGEMINI_(?:API_)?KEYS?(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
+    .replace(/\b(?:GEMINI_(?:API_)?KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
 }
 
 function extractUpstreamErrorDetail(error) {
