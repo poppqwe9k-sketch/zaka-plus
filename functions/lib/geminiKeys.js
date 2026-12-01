@@ -77,6 +77,86 @@ export function getGeminiApiKeys(env) {
   const raw = [source.GEMINI_API_KEY, source.GEMINI_KEYS, source.GEMINI_API_KEYS];
   for (let index = 1; index <= GEMINI_KEY_COUNT; index += 1) {
     raw.push(source[`GEMINI_KEY_${index}`], source[`GEMINI_API_KEY_${index}`]);
+
+  const envFallback = !hasExplicitEnv && typeof process !== 'undefined' && process.env ? process.env : {};
+
+  // Explicit static property reads (no dynamic 'GEMINI_KEY_' + i indexing)
+  // so every bundler and server runtime resolves all keys reliably.
+  const rawCandidateValues = [
+    source.GEMINI_KEY ?? envFallback.GEMINI_KEY,
+    source.GEMINI_KEY_1 ?? envFallback.GEMINI_KEY_1,
+    source.GEMINI_KEY_2 ?? envFallback.GEMINI_KEY_2,
+    source.GEMINI_KEY_3 ?? envFallback.GEMINI_KEY_3,
+    source.GEMINI_KEY_4 ?? envFallback.GEMINI_KEY_4,
+    source.GEMINI_KEY_5 ?? envFallback.GEMINI_KEY_5,
+    source.GEMINI_KEY_6 ?? envFallback.GEMINI_KEY_6,
+    source.GEMINI_KEY_7 ?? envFallback.GEMINI_KEY_7,
+    source.GEMINI_KEY_8 ?? envFallback.GEMINI_KEY_8,
+    source.GEMINI_KEY_9 ?? envFallback.GEMINI_KEY_9,
+    source.GEMINI_KEY_10 ?? envFallback.GEMINI_KEY_10,
+    source.GEMINI_KEY_11 ?? envFallback.GEMINI_KEY_11,
+    source.GEMINI_KEY_12 ?? envFallback.GEMINI_KEY_12,
+    source.GEMINI_KEY_13 ?? envFallback.GEMINI_KEY_13,
+    source.GEMINI_KEY_14 ?? envFallback.GEMINI_KEY_14,
+    source.GEMINI_KEY_15 ?? envFallback.GEMINI_KEY_15,
+    source.GEMINI_KEY_16 ?? envFallback.GEMINI_KEY_16,
+    source.GEMINI_KEY_17 ?? envFallback.GEMINI_KEY_17,
+    source.GEMINI_KEY_18 ?? envFallback.GEMINI_KEY_18,
+    source.GEMINI_KEY_19 ?? envFallback.GEMINI_KEY_19,
+    source.GEMINI_KEYS ?? envFallback.GEMINI_KEYS,
+    source.GEMINI_API_KEYS ?? envFallback.GEMINI_API_KEYS,
+    source.GEMINI_API_KEY ?? envFallback.GEMINI_API_KEY,
+    source.GEMINI_API_KEY_1 ?? envFallback.GEMINI_API_KEY_1,
+    source.GEMINI_API_KEY_2 ?? envFallback.GEMINI_API_KEY_2,
+    source.GEMINI_API_KEY_3 ?? envFallback.GEMINI_API_KEY_3,
+    source.GEMINI_API_KEY_4 ?? envFallback.GEMINI_API_KEY_4,
+    source.GEMINI_API_KEY_5 ?? envFallback.GEMINI_API_KEY_5,
+    source.GOOGLE_API_KEY ?? envFallback.GOOGLE_API_KEY,
+    source.GOOGLE_GENERATIVE_AI_API_KEY ?? envFallback.GOOGLE_GENERATIVE_AI_API_KEY,
+    source.GOOGLE_GEMINI_API_KEY ?? envFallback.GOOGLE_GEMINI_API_KEY,
+    source.API_KEY ?? envFallback.API_KEY,
+    source.API_KEYS ?? envFallback.API_KEYS,
+    source.API_KEY_1 ?? envFallback.API_KEY_1,
+    source.API_KEY_2 ?? envFallback.API_KEY_2,
+    source.API_KEY_3 ?? envFallback.API_KEY_3,
+    source.API_KEY_4 ?? envFallback.API_KEY_4,
+    source.API_KEY_5 ?? envFallback.API_KEY_5,
+    source.API_KEY_6 ?? envFallback.API_KEY_6,
+    source.API_KEY_7 ?? envFallback.API_KEY_7,
+    source.API_KEY_8 ?? envFallback.API_KEY_8,
+    source.API_KEY_9 ?? envFallback.API_KEY_9,
+    source.API_KEY_10 ?? envFallback.API_KEY_10,
+    source.API_KEY_11 ?? envFallback.API_KEY_11,
+    source.API_KEY_12 ?? envFallback.API_KEY_12,
+    source.API_KEY_13 ?? envFallback.API_KEY_13,
+    source.API_KEY_14 ?? envFallback.API_KEY_14,
+    source.API_KEY_15 ?? envFallback.API_KEY_15,
+    source.API_KEY_16 ?? envFallback.API_KEY_16,
+    source.API_KEY_17 ?? envFallback.API_KEY_17,
+    source.API_KEY_18 ?? envFallback.API_KEY_18,
+    source.API_KEY_19 ?? envFallback.API_KEY_19
+  ].filter(Boolean);
+
+  const modeCandidates = extractKeysFromRawValue(source.GEMINI_MODE ?? envFallback.GEMINI_MODE)
+    .filter((k) => GOOGLE_API_KEY_PATTERN.test(k));
+
+  // Also capture any extra GEMINI_*KEY*, GOOGLE_*KEY*, or API_KEY* secrets (e.g. GEMINI_KEY_20, API_KEY_20)
+  const extraNamedValues = [];
+  for (const obj of [source, envFallback]) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const [envName, envVal] of Object.entries(obj)) {
+      if (envName === 'GEMINI_KEYS' || envName === 'GEMINI_API_KEYS' || envName === 'API_KEYS') continue;
+      if (/FIREBASE|MAPS|CLOUD|STRIPE|OAUTH|VITE_/i.test(envName)) continue;
+      if (/^(?:GEMINI|GOOGLE|API)_.*(?:COUNT|INDEX|MODE|MODEL|ENABLED|URL|ENDPOINT|LIMIT|TIMEOUT|HOST|DOMAIN|PROJECT|ID)$/i.test(envName)) continue;
+      if (
+        !/^(?:GEMINI|GOOGLE)_.*KEY/i.test(envName)
+        && !/^GEMINI_?\d+$/i.test(envName)
+        && !/^API_KEYS?(?:_\d+|_[A-Z0-9_]+)?$/i.test(envName)
+      ) continue;
+      if (typeof envVal === 'string' && envVal.trim()) {
+        extraNamedValues.push(envVal);
+      }
+    }
   }
   const seen = new Set();
   const keys = [];
@@ -205,8 +285,7 @@ export function getServerQuotaSnapshot(env, model = 'gemini-4-hydrogen', now = D
   const totalCapacity = validKeyCount * safeQuota;
   return {
     validKeyCount,
-    configuredKeyCount: all.length,
-    exhaustedKeyCount,
+    configuredKeyCount: all.length,    exhaustedKeyCount,
     healthyKeyCount,
     quotaPerKey: safeQuota,
     totalCapacity,
@@ -218,6 +297,86 @@ export function getServerQuotaSnapshot(env, model = 'gemini-4-hydrogen', now = D
   };
 }
 export function getDualServerQuotaSnapshot(env, now = Date.now()) {
+  const plusPlus = getServerQuotaSnapshot(env, 'gemini-4-hydrogen', now, DAILY_QUOTA_PER_KEY);
+  const plus = getServerQuotaSnapshot(env, 'gemini-3.5-flash-lite', now, PLUS_QUOTA_PER_KEY);
+  return { plusPlus, plus };
+}
+
+export function isKnownInvalidAuthKey(apiKey) {
+  return typeof apiKey === 'string' && INVALID_AUTH_KEYS.has(apiKey);
+}
+
+export function isAuthKeyInCooldown(apiKey, now = Date.now()) {
+  const authUntil = GLOBAL_AUTH_COOLDOWN.get(apiKey) || 0;
+  if (authUntil > now) return true;
+  if (authUntil > 0) GLOBAL_AUTH_COOLDOWN.delete(apiKey);
+  return false;
+}
+
+export function isKeyInCooldown(apiKey, model = '', now = Date.now()) {
+  if (isAuthKeyInCooldown(apiKey, now)) return true;
+
+  const modelKey = getCooldownMapKey(apiKey, model);
+  const quotaUntil = MODEL_QUOTA_COOLDOWN.get(modelKey) || 0;
+  if (quotaUntil > now) return true;
+  if (quotaUntil > 0) MODEL_QUOTA_COOLDOWN.delete(modelKey);
+
+  return false;
+}
+
+export function rotateGeminiKeys(env, model = '', now = Date.now()) {
+  const allKeys = getGeminiApiKeys(env);
+  if (allKeys.length <= 1) return allKeys;
+
+  const healthyKeys = allKeys.filter((key) => !isKeyInCooldown(key, model, now));
+  const quotaOnlyCooled = allKeys
+    .filter((key) => !isAuthKeyInCooldown(key, now) && isKeyInCooldown(key, model, now))
+    .sort((a, b) => (MODEL_QUOTA_COOLDOWN.get(getCooldownMapKey(a, model)) || 0) - (MODEL_QUOTA_COOLDOWN.get(getCooldownMapKey(b, model)) || 0));
+  const authCooled = allKeys
+    .filter((key) => isAuthKeyInCooldown(key, now))
+    .sort((a, b) => (GLOBAL_AUTH_COOLDOWN.get(a) || 0) - (GLOBAL_AUTH_COOLDOWN.get(b) || 0));
+
+  const primaryPool = healthyKeys.length > 0 ? healthyKeys : (quotaOnlyCooled.length > 0 ? quotaOnlyCooled : authCooled);
+  const start = rotationCursor % primaryPool.length;
+  rotationCursor = (start + 1) % primaryPool.length;
+  const rotatedPrimary = [...primaryPool.slice(start), ...primaryPool.slice(0, start)];
+
+  const trailingPool = healthyKeys.length > 0
+    ? [...quotaOnlyCooled, ...authCooled]
+    : (quotaOnlyCooled.length > 0 ? authCooled : []);
+
+  return [...rotatedPrimary, ...trailingPool];
+}
+
+export function createGeminiClient(apiKey) {
+  return new GoogleGenAI({ apiKey });
+}
+
+export function sanitizeSecretFromErrorMessage(message) {
+  if (typeof message !== 'string') return '';
+  return message
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/\b(?:GEMINI_(?:API_)?KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
+}
+
+function extractUpstreamErrorDetail(error) {
+  const status = getErrorStatus(error);
+  const raw = error instanceof Error
+    ? error.message
+    : (typeof error === 'string' ? error : (typeof error?.error?.message === 'string' ? error.error.message : ''));
+  let cleanMessage = String(raw || '').trim();
+  if (cleanMessage.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleanMessage);
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        cleanMessage = parsed.error.message.trim();
+      }
+    } catch {
+      // Keep original string if JSON parsing fails.
+    }
+  }
   return {
     plusPlus: getServerQuotaSnapshot(env, 'gemini-4-hydrogen', now, DAILY_QUOTA_PER_KEY),
     plus: getServerQuotaSnapshot(env, 'gemini-3.5-flash-lite', now, PLUS_QUOTA_PER_KEY)

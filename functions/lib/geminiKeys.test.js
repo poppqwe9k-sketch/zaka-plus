@@ -52,3 +52,23 @@ test('does not rotate user-supplied headers or expose secrets in errors', async 
   assert.equal(safe.includes('AIza'), false);
   assert.equal(safe.includes('GEMINI_KEY_2'), false);
 });
+
+test('reads API_KEY_1 through API_KEY_19, API_KEY, and API_KEYS without picking up unrelated Maps or Firebase keys', () => {
+  resetKeyRotationForTests();
+  const env = {
+    API_KEY_1: 'AIzaSyWorkerKeyOne12345678901234567',
+    API_KEY_2: 'AIzaSyWorkerKeyTwo12345678901234567',
+    API_KEY_10: 'AIzaSyWorkerKeyTen12345678901234567',
+    API_KEYS: 'AIzaSyWorkerKeyEleven12345678901234, AIzaSyWorkerKeyTwelve12345678901234',
+    GOOGLE_MAPS_API_KEY: 'AIzaSyMapsShouldBeIgnored12345678901',
+    FIREBASE_API_KEY: 'AIzaSyFirebaseShouldBeIgnored123456'
+  };
+  const keys = getGeminiApiKeys(env);
+  assert.equal(keys.length, 5);
+  assert.equal(keys.includes('AIzaSyMapsShouldBeIgnored12345678901'), false);
+  assert.equal(keys.includes('AIzaSyFirebaseShouldBeIgnored123456'), false);
+  assert.equal(
+    sanitizeSecretFromErrorMessage('Failed on API_KEY_1 and API_KEYS'),
+    'Failed on [REDACTED_ENV] and [REDACTED_ENV]'
+  );
+});
