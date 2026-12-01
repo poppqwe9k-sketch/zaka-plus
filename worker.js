@@ -5,6 +5,7 @@ import { onRequest as onVideoRequest } from './functions/api/video.js';
 import { onRequestGet as onQuotaGet } from './functions/api/quota.js';
 import { onRequestPost as onTtsPost } from './functions/api/tts.js';
 import { onRequestPost as onTranscribePost } from './functions/api/transcribe.js';
+import { onRequestGet as onMapsConfigGet } from './functions/api/maps-config.js';
 
 export default {
   async fetch(request, env) {
@@ -30,7 +31,27 @@ export default {
     if (url.pathname === '/api/transcribe') {
       return onTranscribePost({ request, env });
     }
-    if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') return env.ASSETS.fetch(request);
+    if (url.pathname === '/api/maps-config') {
+      return onMapsConfigGet({ request, env });
+    }
+    if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
+      const response = await env.ASSETS.fetch(request);
+      const contentType = response.headers.get('content-type') || '';
+      if (
+        contentType.includes('text/html')
+        || url.pathname === '/sw.js'
+        || url.pathname === '/service-worker.js'
+      ) {
+        const headers = new Headers(response.headers);
+        headers.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers
+        });
+      }
+      return response;
+    }
     return new Response('Not Found', { status: 404 });
   }
 };

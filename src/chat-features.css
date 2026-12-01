@@ -724,19 +724,19 @@
   }
 }
 
-/* Bug Fixer mode button in .composer-tools beside .model-dropdown-wrap */
+/* Mode toggle pills inside .composer-tools-bottom */
 .bug-fixer-button {
-  min-height: 35px;
+  min-height: 33px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
+  gap: 7px;
+  padding: 0 13px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--text);
   background: var(--surface);
   cursor: pointer;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   transition: transform .15s ease, border-color .15s ease, background .15s ease, color .15s ease, box-shadow .15s ease;
@@ -770,31 +770,63 @@
 }
 
 .bug-fixer-button svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex: 0 0 auto;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.9;
+  stroke-width: 1.85;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 @media (max-width: 600px) {
   .composer-tools {
-    gap: 6px;
+    display: flex;
+    justify-content: center;
+  }
+
+  .composer-tools .model-dropdown-wrap {
+    width: 100%;
+  }
+
+  .composer-tools .model-dropdown-trigger {
+    width: 100%;
+    min-height: 36px;
+    padding: 5px 14px;
+    font-size: 12px;
+  }
+
+  .composer-tools .model-dropdown-chevron {
+    margin-inline-start: auto;
+  }
+
+  .composer-tools-bottom {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+
+  .composer-tools-bottom::-webkit-scrollbar {
+    display: none;
+  }
+
+  .composer-tools-bottom > button {
+    flex: 0 0 auto;
   }
 
   .bug-fixer-button {
-    min-height: 30px;
-    padding: 4px 8.5px;
-    gap: 4px;
-    font-size: 10.5px;
+    min-height: 31px;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 12px;
   }
 
   .bug-fixer-button svg {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
   }
 }
 
@@ -2249,6 +2281,8 @@
   background: #000000;
   display: flex;
   justify-content: center;
+  isolation: isolate;
+  transform: translateZ(0);
 }
 
 .video-player-landscape {
@@ -2256,13 +2290,15 @@
   aspect-ratio: 16 / 9;
   max-height: 420px;
   display: block;
+  background: #000000;
 }
 
 .video-player-portrait {
-  width: min(100%, 300px);
+  width: min(100%, 270px);
   aspect-ratio: 9 / 16;
-  max-height: 520px;
+  max-height: 440px;
   display: block;
+  background: #000000;
 }
 
 .video-actions-row {
@@ -2327,7 +2363,25 @@
 
 @media (max-width: 600px) {
   .video-options-bar {
-    padding: 8px 10px;
+    padding: 7px 9px;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .video-paid-notice {
+    font-size: 10.5px;
+    line-height: 1.4;
+    padding: 5px 8px;
+  }
+
+  .video-controls-row {
+    gap: 6px;
+  }
+
+  .video-option-chip {
+    min-height: 26px;
+    padding: 2px 8px;
+    font-size: 10.5px;
   }
 
   .video-image-btn {

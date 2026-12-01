@@ -109,8 +109,15 @@ mountFunctionHandler('/api/maps-config', onMapsConfigGet);
 
 if (isProduction) {
   const distDir = path.resolve(__dirname, 'dist');
-  app.use(express.static(distDir));
+  app.use(express.static(distDir, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      }
+    }
+  }));
   app.use((_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.sendFile(path.join(distDir, 'index.html'));
   });
 } else {
