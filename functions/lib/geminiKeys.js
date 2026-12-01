@@ -6,51 +6,88 @@ import {
   isPacificCycleExpired
 } from '../../src/utils/pacificTime.js';
 
-// The application now accepts exactly one server-side Gemini credential.
-// Legacy multi-key names, user-supplied headers, and key lists are intentionally ignored.
+// Only server-side Gemini credentials are accepted. User-supplied key headers are ignored.
+export const GEMINI_KEY_COUNT = 30;
 export const DAILY_QUOTA_PER_KEY = 20;
 export const PLUS_QUOTA_PER_KEY = 1000;
 export const QUOTA_CYCLE_MS = 24 * 60 * 60 * 1000;
-export const WORKER_NO_KEYS_ERROR_MESSAGE = 'لم يتم إعداد اعتماد Gemini في الخادم. أضف GEMINI_API_KEY كسرّ للخادم.';
-export const WORKER_INVALID_KEYS_ERROR_MESSAGE = 'تعذر التحقق من اعتماد Gemini المهيأ في الخادم. راجع إعداد GEMINI_API_KEY.';
-export const USER_KEY_INVALID_ERROR_MESSAGE = 'تعذر استخدام اعتماد Gemini المهيأ في الخادم.';
+export const WORKER_NO_KEYS_ERROR_MESSAGE = 'لم يتم إعداد مفاتيح Gemini في الخادم. أضف GEMINI_API_KEY أو مفاتيح GEMINI_KEY_1 إلى GEMINI_KEY_30 كأسرار للخادم.';
+export const WORKER_INVALID_KEYS_ERROR_MESSAGE = 'تعذر استخدام مفاتيح Gemini المهيأة في الخادم. تحقق من صلاحيتها وإعداداتها.';
+export const USER_KEY_INVALID_ERROR_MESSAGE = 'تعذر استخدام بيانات اعتماد Gemini المهيأة في الخادم.';
 
-const exhaustedByModel = new Map();
-const invalidCredentials = new Set();
-
-// Deprecated compatibility constant: there is only one supported server credential.
-export const GEMINI_KEY_COUNT = 1;
+const QUOTA_COOLDOWN_MS = 15_000;
+const AUTH_COOLDOWN_MS = 10 * 60_000;
+const PLACEHOLDERS = new Set(['replace-with-your-private-key', 'your_api_key', 'your-api-key', 'api_key', 'apikey', 'placeholder', 'changeme', 'change_me', 'null', 'undefined', 'none', 'nil']);
+let rotationCursor = 0;
+const MODEL_COOLDOWN = new Map();
+const AUTH_COOLDOWN = new Map();
+const INVALID_AUTH_KEYS = new Set();
+const EXHAUSTED_BY_MODEL = new Map();
 
 export function resetKeyRotationForTests() {
-  exhaustedByModel.clear();
-  invalidCredentials.clear();
+  rotationCursor = 0;
+  MODEL_COOLDOWN.clear();
+  AUTH_COOLDOWN.clear();
+  INVALID_AUTH_KEYS.clear();
+  EXHAUSTED_BY_MODEL.clear();
 }
 
-/** Returns zero or one server credential. No aliases, lists, numbered variables or user headers. */
+function normalizeRawKey(raw) {
+  if (typeof raw !== 'string') return '';
+  let value = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  for (let i = 0; i < 3; i += 1) value = value.replace(/^(?:\\["']|["'`])+/, '').replace(/(?:\\["']|["'`])+$/, '').trim();
+  value = value.replace(/^(?:bearer|x-goog-api-key)\s*:?\s+/i, '').trim();
+  const assignment = value.match(/^[A-Za-z0-9_.-]+\s*=\s*(\S+)$/);
+  if (assignment) value = assignment[1];
+  if (!value || /\s/.test(value)) return '';
+  const lower = value.toLowerCase();
+  if (PLACEHOLDERS.has(lower) || lower.startsWith('replace-with') || lower.startsWith('your_api_key') || lower.startsWith('your-api-key')) return '';
+  return value;
+}
+
+export function extractKeysFromRawValue(raw) {
+  if (Array.isArray(raw)) return raw.flatMap(extractKeysFromRawValue);
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const value = raw.trim();
+  if (value.startsWith('[') && value.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed.flatMap(extractKeysFromRawValue);
+    } catch { /* Treat malformed JSON as a delimited value. */ }
+  }
+  const out = [];
+  for (const part of value.replace(/^\[+|\]+$/g, '').split(/[,\n;\r|]+/)) {
+    const direct = normalizeRawKey(part);
+    if (direct) {
+      out.push(direct);
+      continue;
+    }
+    for (const token of part.trim().split(/\s+/)) {
+      const normalized = normalizeRawKey(token);
+      if (normalized) out.push(normalized);
+    }
+  }
+  return out;
+}
+
 export function getGeminiApiKeys(env) {
   const source = env && typeof env === 'object'
     ? env
     : (typeof process !== 'undefined' && process.env ? process.env : {});
-  const credential = typeof source.GEMINI_API_KEY === 'string' ? source.GEMINI_API_KEY.trim() : '';
-  return credential ? [credential] : [];
-}
-
-// Kept as a compatibility adapter for existing route handlers; it never splits or searches values.
-export function extractKeysFromRawValue(value) {
-  return typeof value === 'string' && value.trim() ? [value.trim()] : [];
-}
-
-// User-provided credentials are no longer accepted. These no-op exports allow old clients to fail closed.
-export function withUserGeminiKey(_request, env) { return env; }
-export function isUsingUserGeminiKey() { return false; }
-
-export function createGeminiClient(apiKey) {
-  if (typeof apiKey !== 'string' || !apiKey.trim()) {
-    const error = new Error(WORKER_NO_KEYS_ERROR_MESSAGE);
-    error.status = 502;
-    throw error;
+  const raw = [source.GEMINI_API_KEY, source.GEMINI_KEYS, source.GEMINI_API_KEYS];
+  for (let index = 1; index <= GEMINI_KEY_COUNT; index += 1) {
+    raw.push(source[`GEMINI_KEY_${index}`], source[`GEMINI_API_KEY_${index}`]);
   }
-  return new GoogleGenAI({ apiKey: apiKey.trim() });
+  const seen = new Set();
+  const keys = [];
+  for (const value of raw) {
+    for (const key of extractKeysFromRawValue(value)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
 }
 
 export function getErrorStatus(error) {
@@ -67,134 +104,148 @@ export function getErrorStatus(error) {
   return 0;
 }
 
-function combinedErrorText(error) {
-  return [
-    error instanceof Error ? error.message : String(error || ''),
-    typeof error?.error?.message === 'string' ? error.error.message : '',
-    typeof error?.error?.status === 'string' ? error.error.status : ''
-  ].filter(Boolean).join(' ').toLowerCase();
+function errorText(error) {
+  return [error instanceof Error ? error.message : String(error || ''), error?.error?.message, error?.error?.status]
+    .filter((part) => typeof part === 'string').join(' ').toLowerCase();
 }
 
 export function isStrictKeyAuthError(error) {
   const status = getErrorStatus(error);
-  const text = combinedErrorText(error);
-  return status === 401 || status === 403 || /api[_ ]key|unauthenticated|permission_denied|referer|referrer|service_disabled/.test(text);
+  const text = errorText(error);
+  return status === 401 || /api[_ ]key|unauthenticated|access_token_type_unsupported|referer|referrer|service_disabled/.test(text);
 }
-
 export function isAuthKeyError(error) {
-  return isStrictKeyAuthError(error);
+  const status = getErrorStatus(error);
+  return status === 401 || status === 403 || isStrictKeyAuthError(error) || errorText(error).includes('permission_denied');
 }
-
 export function isQuotaExhaustedError(error) {
   const status = getErrorStatus(error);
-  const text = combinedErrorText(error);
-  return status === 429 || /quota|resource_exhausted|rate limit|too many requests|429/.test(text);
+  return status === 429 || /quota|resource_exhausted|rate limit|too many requests|limit: 20|429/.test(errorText(error));
 }
-
 export function isKeyRotationEligibleError(error) {
-  // Compatibility only: no rotation occurs. Callers may use this to classify transient failures.
   const status = getErrorStatus(error);
-  return status === 400 || status === 401 || status === 403 || status === 429 || status >= 500
-    || isAuthKeyError(error) || isQuotaExhaustedError(error);
+  return isAuthKeyError(error) || isQuotaExhaustedError(error) || status === 400 || status >= 500;
+}
+export function isKnownInvalidAuthKey(key) {
+  return typeof key === 'string' && INVALID_AUTH_KEYS.has(key);
 }
 
-export function isKnownInvalidAuthKey(apiKey) {
-  return typeof apiKey === 'string' && invalidCredentials.has(apiKey);
+function exhaustedMap(model = 'gemini-4-hydrogen', now = Date.now()) {
+  const name = model || 'gemini-4-hydrogen';
+  let map = EXHAUSTED_BY_MODEL.get(name);
+  if (!map) {
+    map = new Map();
+    EXHAUSTED_BY_MODEL.set(name, map);
+  }
+  for (const [key, at] of map) if (isPacificCycleExpired(at, '', now)) map.delete(key);
+  return map;
 }
-
-export function markGeminiKeyCooldown(apiKey, error, model = '', now = Date.now()) {
-  if (typeof apiKey !== 'string' || !apiKey) return;
-  if (isAuthKeyError(error)) invalidCredentials.add(apiKey);
-  if (isQuotaExhaustedError(error)) {
-    let modelMap = exhaustedByModel.get(model || 'default');
-    if (!modelMap) {
-      modelMap = new Map();
-      exhaustedByModel.set(model || 'default', modelMap);
-    }
-    if (!modelMap.has(apiKey)) modelMap.set(apiKey, now);
+export function markGeminiKeyQuotaExhausted(key, model = 'gemini-4-hydrogen', now = Date.now()) {
+  if (key) exhaustedMap(model, now).set(key, now);
+}
+export function markGeminiKeyCooldown(key, error, model = '', now = Date.now()) {
+  if (!key) return;
+  if (isAuthKeyError(error)) {
+    INVALID_AUTH_KEYS.add(key);
+    AUTH_COOLDOWN.set(key, now + AUTH_COOLDOWN_MS);
+  } else {
+    if (isQuotaExhaustedError(error)) markGeminiKeyQuotaExhausted(key, model || 'gemini-4-hydrogen', now);
+    MODEL_COOLDOWN.set(`${key}::${model}`, now + QUOTA_COOLDOWN_MS);
   }
 }
-
-export function markGeminiKeyQuotaExhausted(apiKey, model = 'default', now = Date.now()) {
-  markGeminiKeyCooldown(apiKey, { status: 429 }, model, now);
+export function clearGeminiKeyFailureState(key, model = '') {
+  if (!key) return;
+  INVALID_AUTH_KEYS.delete(key);
+  AUTH_COOLDOWN.delete(key);
+  MODEL_COOLDOWN.delete(`${key}::${model}`);
+  EXHAUSTED_BY_MODEL.get(model || 'gemini-4-hydrogen')?.delete(key);
+}
+export function clearModelQuotaExhausted(model = 'gemini-4-hydrogen') {
+  EXHAUSTED_BY_MODEL.delete(model || 'gemini-4-hydrogen');
+  for (const key of MODEL_COOLDOWN.keys()) if (key.endsWith(`::${model}`)) MODEL_COOLDOWN.delete(key);
 }
 
-export function clearGeminiKeyFailureState(apiKey, model = '') {
-  invalidCredentials.delete(apiKey);
-  exhaustedByModel.get(model || 'default')?.delete(apiKey);
+export function rotateGeminiKeys(env, model = '', now = Date.now()) {
+  const all = getGeminiApiKeys(env);
+  if (all.length < 2) return all;
+  const healthy = all.filter((key) => {
+    const authUntil = AUTH_COOLDOWN.get(key) || 0;
+    const modelUntil = MODEL_COOLDOWN.get(`${key}::${model}`) || 0;
+    return authUntil <= now && modelUntil <= now;
+  });
+  const quotaCooled = all.filter((key) => (AUTH_COOLDOWN.get(key) || 0) <= now && (MODEL_COOLDOWN.get(`${key}::${model}`) || 0) > now);
+  const authCooled = all.filter((key) => (AUTH_COOLDOWN.get(key) || 0) > now);
+  const primary = healthy.length ? healthy : (quotaCooled.length ? quotaCooled : authCooled);
+  if (!primary.length) return all;
+  const start = rotationCursor % primary.length;
+  rotationCursor = (start + 1) % primary.length;
+  return [...primary.slice(start), ...primary.slice(0, start), ...(healthy.length ? [...quotaCooled, ...authCooled] : (quotaCooled.length ? authCooled : []))];
 }
 
-export function clearModelQuotaExhausted(model = 'default') {
-  exhaustedByModel.delete(model || 'default');
+export function createGeminiClient(apiKey) {
+  if (typeof apiKey !== 'string' || !apiKey.trim()) throw new Error(WORKER_NO_KEYS_ERROR_MESSAGE);
+  return new GoogleGenAI({ apiKey: apiKey.trim() });
+}
+export function sanitizeSecretFromErrorMessage(message) {
+  if (typeof message !== 'string') return '';
+  return message.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/\b(?:GEMINI|GOOGLE)_?[A-Z0-9_]*KEY[A-Z0-9_]*\b/gi, '[REDACTED_ENV]');
 }
 
-export function getServerQuotaSnapshot(env, model = 'default', now = Date.now(), quotaPerKey = DAILY_QUOTA_PER_KEY) {
-  const keys = getGeminiApiKeys(env);
-  const modelMap = exhaustedByModel.get(model || 'default') || new Map();
-  for (const [key, exhaustedAt] of modelMap) {
-    if (isPacificCycleExpired(exhaustedAt, '', now)) modelMap.delete(key);
-  }
-  const validKeys = keys.filter((key) => !invalidCredentials.has(key));
-  const exhaustedKeyCount = validKeys.filter((key) => modelMap.has(key)).length;
-  const safeQuota = Number.isFinite(Number(quotaPerKey)) && Number(quotaPerKey) > 0
-    ? Math.floor(Number(quotaPerKey))
-    : DAILY_QUOTA_PER_KEY;
-  const validKeyCount = validKeys.length;
+export function getServerQuotaSnapshot(env, model = 'gemini-4-hydrogen', now = Date.now(), quotaPerKey = DAILY_QUOTA_PER_KEY) {
+  const all = getGeminiApiKeys(env);
+  const valid = all.filter((key) => !INVALID_AUTH_KEYS.has(key));
+  const exhausted = exhaustedMap(model, now);
+  const exhaustedKeyCount = valid.filter((key) => exhausted.has(key)).length;
+  const validKeyCount = valid.length;
   const healthyKeyCount = Math.max(0, validKeyCount - exhaustedKeyCount);
+  const safeQuota = Number.isFinite(Number(quotaPerKey)) && Number(quotaPerKey) > 0 ? Math.floor(Number(quotaPerKey)) : DAILY_QUOTA_PER_KEY;
   const totalCapacity = validKeyCount * safeQuota;
-  const maxRemainingFromHealthyKeys = healthyKeyCount * safeQuota;
   return {
     validKeyCount,
-    configuredKeyCount: keys.length,
+    configuredKeyCount: all.length,
     exhaustedKeyCount,
     healthyKeyCount,
     quotaPerKey: safeQuota,
     totalCapacity,
-    maxRemainingFromHealthyKeys,
+    maxRemainingFromHealthyKeys: healthyKeyCount * safeQuota,
     cycleDurationMs: QUOTA_CYCLE_MS,
     cycleStartedAt: getPacificCycleStartMs(now),
     nextResetAt: getNextPacificResetMs(now),
     ptDateKey: getPacificDateKey(now)
   };
 }
-
 export function getDualServerQuotaSnapshot(env, now = Date.now()) {
   return {
     plusPlus: getServerQuotaSnapshot(env, 'gemini-4-hydrogen', now, DAILY_QUOTA_PER_KEY),
     plus: getServerQuotaSnapshot(env, 'gemini-3.5-flash-lite', now, PLUS_QUOTA_PER_KEY)
   };
 }
-
-// Compatibility only; the returned list can contain at most the single configured server credential.
-export function rotateGeminiKeys(env) {
-  return getGeminiApiKeys(env);
-}
-
-export function sanitizeSecretFromErrorMessage(message) {
-  if (typeof message !== 'string') return '';
-  return message
-    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
-    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
-    .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
-    .replace(/\b(?:GEMINI|GOOGLE)_[A-Z0-9_]*KEY[A-Z0-9_]*\b/gi, '[REDACTED_ENV]');
+export function isAuthKeyInCooldown(key, now = Date.now()) { return (AUTH_COOLDOWN.get(key) || 0) > now; }
+export function isKeyInCooldown(key, model = '', now = Date.now()) {
+  return isAuthKeyInCooldown(key, now) || (MODEL_COOLDOWN.get(`${key}::${model}`) || 0) > now;
 }
 
 export function getAuthErrorDiagnostic(error) {
   const status = getErrorStatus(error);
+  const text = errorText(error);
   const detail = sanitizeSecretFromErrorMessage(error instanceof Error ? error.message : String(error || '')).slice(0, 180);
-  const text = combinedErrorText(error);
-  const reason = text.includes('referer') || text.includes('referrer')
-    ? 'HTTP_REFERRER_BLOCKED'
-    : (text.includes('service_disabled') ? 'SERVICE_DISABLED' : (status === 403 ? 'PERMISSION_DENIED' : (status === 401 ? 'UNAUTHENTICATED' : 'AUTH_ERROR')));
-  return { status, reason, detail, hint: detail ? `تفاصيل Google${status ? ` (${status})` : ''}: ${detail}` : '' };
+  let reason = 'AUTH_ERROR';
+  let hint = '';
+  if (/referer|referrer/.test(text)) { reason = 'HTTP_REFERRER_BLOCKED'; hint = 'تحقق من قيود HTTP Referrer للمفتاح في Google Cloud Console.'; }
+  else if (/ip_address|ip address/.test(text)) { reason = 'IP_ADDRESS_BLOCKED'; hint = 'تحقق من قيود IP للمفتاح في Google Cloud Console.'; }
+  else if (/service_disabled|has not been used|is disabled/.test(text)) { reason = 'SERVICE_DISABLED'; hint = 'فعّل Generative Language API للمشروع المرتبط بالمفتاح.'; }
+  else if (status === 401) { reason = 'UNAUTHENTICATED'; hint = 'تحقق من صلاحية المفتاح.'; }
+  else if (status === 403) { reason = 'PERMISSION_DENIED'; hint = 'تحقق من صلاحيات المفتاح.'; }
+  return { status, reason, detail, hint };
 }
-
 export function buildWorkerInvalidKeysError(error, triedKeys = 1, quotaMeta) {
   const diagnostic = getAuthErrorDiagnostic(error);
-  const result = new Error(diagnostic.hint
-    ? `${WORKER_INVALID_KEYS_ERROR_MESSAGE} (${diagnostic.hint})`
-    : WORKER_INVALID_KEYS_ERROR_MESSAGE);
-  result.status = getErrorStatus(error) || 502;
+  const message = diagnostic.hint ? `${WORKER_INVALID_KEYS_ERROR_MESSAGE} (${diagnostic.hint})` : WORKER_INVALID_KEYS_ERROR_MESSAGE;
+  const result = new Error(message);
+  result.status = diagnostic.status || 400;
   result.allKeysAuthInvalid = true;
   result.triedKeys = triedKeys;
   result.authDiagnostic = { status: diagnostic.status, reason: diagnostic.reason, detail: diagnostic.detail };
@@ -202,22 +253,41 @@ export function buildWorkerInvalidKeysError(error, triedKeys = 1, quotaMeta) {
   return result;
 }
 
-/** Legacy name retained temporarily for route compatibility; invokes the one configured credential once. */
-export async function runWithRotatedGeminiKeys(env, taskFn, { model = '' } = {}) {
-  const [apiKey] = getGeminiApiKeys(env);
-  if (!apiKey) {
+// Personal/user-submitted credentials were removed; headers are ignored, never used or logged.
+export function withUserGeminiKey(_request, env) { return env; }
+export function isUsingUserGeminiKey() { return false; }
+
+export async function runWithRotatedGeminiKeys(env, taskFn, { model = '', now = Date.now() } = {}) {
+  const keys = rotateGeminiKeys(env, model, now);
+  if (keys.length === 0) {
     const error = new Error(WORKER_NO_KEYS_ERROR_MESSAGE);
     error.status = 502;
     error.allKeysAuthInvalid = true;
     throw error;
   }
-  try {
-    const result = await taskFn({ apiKey, keyIndex: 0, totalKeys: 1, model });
-    clearGeminiKeyFailureState(apiKey, model);
-    return result;
-  } catch (error) {
-    markGeminiKeyCooldown(apiKey, error, model);
-    if (isAuthKeyError(error)) throw buildWorkerInvalidKeysError(error, 1, error?.quotaMeta);
-    throw error;
+  const pool = keys.filter((key) => !INVALID_AUTH_KEYS.has(key));
+  const candidates = pool.length ? pool : keys;
+  let lastError;
+  let lastNonAuthError = null;
+  let authCount = 0;
+  for (let index = 0; index < candidates.length; index += 1) {
+    const apiKey = candidates[index];
+    try {
+      const result = await taskFn({ apiKey, keyIndex: index, totalKeys: candidates.length });
+      clearGeminiKeyFailureState(apiKey, model);
+      return result;
+    } catch (error) {
+      lastError = error;
+      const status = getErrorStatus(error);
+      const auth = isAuthKeyError(error);
+      if (auth) authCount += 1;
+      else lastNonAuthError = error;
+      if (isKeyRotationEligibleError(error)) markGeminiKeyCooldown(apiKey, error, model, Date.now());
+      const retryable = auth || isQuotaExhaustedError(error) || status === 500 || status === 502 || status === 503 || status === 504;
+      if (index < candidates.length - 1 && retryable) continue;
+      throw lastNonAuthError || error;
+    }
   }
+  if (authCount >= candidates.length && !lastNonAuthError) throw buildWorkerInvalidKeysError(lastError, candidates.length);
+  throw lastNonAuthError || lastError || new Error(WORKER_INVALID_KEYS_ERROR_MESSAGE);
 }
