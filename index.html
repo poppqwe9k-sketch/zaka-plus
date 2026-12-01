@@ -54,7 +54,7 @@
             return Promise.all(
               keys
                 .filter(function (key) {
-                  return key.indexOf('zaka-plus-') === 0 && key !== 'zaka-plus-v12';
+                  return key.indexOf('zaka-plus-') === 0 && key !== 'zaka-plus-v14';
                 })
                 .map(function (key) {
                   return caches.delete(key);
@@ -65,8 +65,8 @@
         clearOldAppCaches();
 
         var recoverFromStaleChunk = function () {
-          if (sessionStorage.getItem('zaka-chunk-recover-v12')) return;
-          sessionStorage.setItem('zaka-chunk-recover-v12', '1');
+          if (sessionStorage.getItem('zaka-chunk-recover-v14')) return;
+          sessionStorage.setItem('zaka-chunk-recover-v14', '1');
           clearOldAppCaches().finally(function () {
             window.location.reload();
           });
@@ -83,8 +83,8 @@
         if ('serviceWorker' in navigator) {
           const hadController = Boolean(navigator.serviceWorker.controller);
           navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (hadController && !sessionStorage.getItem('zaka-sw-reloaded-v12')) {
-              sessionStorage.setItem('zaka-sw-reloaded-v12', '1');
+            if (hadController && !sessionStorage.getItem('zaka-sw-reloaded-v14')) {
+              sessionStorage.setItem('zaka-sw-reloaded-v14', '1');
               window.location.reload();
             }
           });

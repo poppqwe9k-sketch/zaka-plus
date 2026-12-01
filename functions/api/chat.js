@@ -10,6 +10,7 @@ import {
   PLUS_QUOTA_PER_KEY,
   WORKER_INVALID_KEYS_ERROR_MESSAGE,
   WORKER_NO_KEYS_ERROR_MESSAGE,
+  buildWorkerInvalidKeysError,
   clearGeminiKeyFailureState,
   clearModelQuotaExhausted,
   createGeminiClient,
@@ -20,6 +21,7 @@ import {
   isKeyRotationEligibleError,
   isKnownInvalidAuthKey,
   isQuotaExhaustedError,
+  isStrictKeyAuthError,
   markGeminiKeyCooldown,
   rotateGeminiKeys,
   sanitizeSecretFromErrorMessage,
@@ -370,7 +372,7 @@ export async function runGeminiTier(env, messages, attachments, systemInstructio
     try {
       return await runGeminiTierCore(env, messages, attachments, systemInstruction, tierConfig, generateFn);
     } catch (searchPassError) {
-      if (searchPassError?.allKeysAuthInvalid) {
+      if (searchPassError?.allKeysAuthInvalid && searchPassError?.strictKeyAuthInvalid) {
         throw searchPassError;
       }
       const status = getErrorStatus(searchPassError);
@@ -388,7 +390,7 @@ export async function runGeminiTier(env, messages, attachments, systemInstructio
               generateFn
             );
           } catch (searchOnlyErr) {
-            if (searchOnlyErr?.allKeysAuthInvalid) {
+            if (searchOnlyErr?.allKeysAuthInvalid && searchOnlyErr?.strictKeyAuthInvalid) {
               throw searchOnlyErr;
             }
             const nextStatus = getErrorStatus(searchOnlyErr);
@@ -642,17 +644,14 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
 
     const hasNextFallbackModel = modelIndex < modelsToTry.length - 1;
     const allKeysAuthInvalid = modelAuthInvalidKeys.size >= activeKeyPool.length && modelQuota429Keys.size === 0 && !lastNonAuthError;
-    if (hasNextFallbackModel && (!allKeysAuthInvalid || isUnavailableModelError(modelError))) {
+    const strictKeyFailure = isStrictKeyAuthError(modelError);
+    if (hasNextFallbackModel && (!allKeysAuthInvalid || !strictKeyFailure || isUnavailableModelError(modelError))) {
       continue;
     }
 
     if (allKeysAuthInvalid && !isUnavailableModelError(modelError)) {
-      const authStatus = getErrorStatus(modelError);
-      const authErr = new Error(WORKER_INVALID_KEYS_ERROR_MESSAGE);
-      authErr.status = authStatus === 401 || authStatus === 403 ? authStatus : 400;
-      authErr.allKeysAuthInvalid = true;
-      authErr.triedKeys = lastTriedKeysCount;
-      authErr.quotaMeta = buildPrimaryQuotaMeta(false);
+      const authErr = buildWorkerInvalidKeysError(modelError, lastTriedKeysCount, buildPrimaryQuotaMeta(false));
+      authErr.strictKeyAuthInvalid = strictKeyFailure;
       throw authErr;
     }
 
@@ -923,6 +922,7 @@ export async function handleChat(request, rawEnv, generateFn = null) {
         : (triedKeys && triedKeys > 1 ? `${message} (بعد تجربة ${triedKeys} مفاتيح)` : message),
       ...(isGlobalQuota ? { errorCode: 'GLOBAL_QUOTA_EXHAUSTED' } : {}),
       ...(error?.allKeysAuthInvalid ? { errorCode: 'WORKER_KEYS_INVALID' } : {}),
+      ...(error?.authDiagnostic ? { authDiagnostic: error.authDiagnostic } : {}),
       triedKeys,
       model: tierConfig.model,
       tierId: tierConfig.tierId,

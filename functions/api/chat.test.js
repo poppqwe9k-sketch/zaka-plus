@@ -1136,3 +1136,60 @@ test('generates structured JSON websiteProject when websiteBuilder is active and
   assert.equal(body2.websiteProject.title, 'معرض أعمال مصمم — محدث');
   assert.match(body2.websiteProject.files[0].content, /contact/);
 });
+
+test('surfaces sanitized authDiagnostic when Worker keys are blocked by HTTP Referrer restriction', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'مرحبا' }], selectedModel: 'plus-fast' })
+  });
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyRestrictedKey12345678901234567' },
+    generateFn: async () => {
+      const err = new Error('Requests from referer <empty> are blocked.');
+      err.status = 403;
+      throw err;
+    }
+  });
+  assert.equal(res.status, 403);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+  assert.equal(body.errorCode, 'WORKER_KEYS_INVALID');
+  assert.equal(body.authDiagnostic?.reason, 'HTTP_REFERRER_BLOCKED');
+  assert.match(body.error, /HTTP Referrer/);
+  assert.equal(/AIza|GEMINI_KEY/i.test(body.error), false);
+});
+
+test('falls back to backup model or non-search execution on generic non-strict 403 permission error', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const seenModels = [];
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'مرحبا' }], selectedModel: 'plus-fast' })
+  });
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyBackupModelKey1234567890123456' },
+    generateFn: async ({ model }) => {
+      seenModels.push(model);
+      if (model === 'gemini-3.5-flash-lite') {
+        const err = new Error('Model permission_denied for preview tier.');
+        err.status = 403;
+        throw err;
+      }
+      return { text: 'تم الرد من النموذج البديل بنجاح.' };
+    }
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.model, 'gemini-3.1-flash-lite');
+  assert.deepEqual(seenModels, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
+});

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GEMINI_KEY_COUNT,
+  buildWorkerInvalidKeysError,
+  getAuthErrorDiagnostic,
   getGeminiApiKeys,
   markGeminiKeyCooldown,
   resetKeyRotationForTests,
@@ -303,4 +305,31 @@ test('rotates automatically on 400 API key not valid errors and throws clear Ara
       return true;
     }
   );
+});
+
+test('extracts pipe-delimited keys and KEY=value lines cleanly in GEMINI_KEYS', () => {
+  resetKeyRotationForTests();
+  const k1 = 'AIzaSyPipeOneKey1234567890123456789';
+  const k2 = 'AIzaSyPipeTwoKey1234567890123456789';
+  const k3 = 'AIzaSyAssignKeyThree123456789012345';
+  const keys = getGeminiApiKeys({
+    GEMINI_KEYS: `${k1} | ${k2}\nGEMINI_KEY_3=${k3}`
+  });
+  assert.deepEqual(keys, [k1, k2, k3]);
+});
+
+test('builds sanitized Google auth diagnostics for HTTP referrer, IP restriction, and disabled API errors', () => {
+  const refererErr = new Error('{"error":{"code":403,"message":"Requests from referer <empty> are blocked for key AIzaSySecretKey12345678901234567890.","status":"PERMISSION_DENIED"}}');
+  refererErr.status = 403;
+  const refererBuilt = buildWorkerInvalidKeysError(refererErr, 1);
+  assert.equal(refererBuilt.status, 403);
+  assert.equal(refererBuilt.authDiagnostic.reason, 'HTTP_REFERRER_BLOCKED');
+  assert.match(refererBuilt.message, /HTTP Referrer/);
+  assert.equal(refererBuilt.message.includes('AIza'), false);
+
+  const disabledErr = new Error('Generative Language API has not been used in project 12345 or it is disabled.');
+  disabledErr.status = 403;
+  const disabledDiag = getAuthErrorDiagnostic(disabledErr);
+  assert.equal(disabledDiag.reason, 'SERVICE_DISABLED');
+  assert.match(disabledDiag.hint, /Generative Language API/);
 });

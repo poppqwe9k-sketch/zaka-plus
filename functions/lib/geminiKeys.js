@@ -67,6 +67,10 @@ function normalizeRawKey(raw) {
       .trim();
   }
   if (!cleaned || /\s/.test(cleaned)) return '';
+  const envAssignMatch = cleaned.match(/^[A-Za-z0-9_.-]+\s*=\s*(AIza[0-9A-Za-z_-]{20,})$/);
+  if (envAssignMatch) {
+    cleaned = envAssignMatch[1];
+  }
   const lower = cleaned.toLowerCase();
   if (PLACEHOLDER_KEYS.has(lower)) return '';
   if (lower.startsWith('replace-with') || lower.startsWith('your_api_key') || lower.startsWith('your-api-key')) {
@@ -98,7 +102,7 @@ export function extractKeysFromRawValue(raw) {
   if (!strippedBrackets) return [];
 
   const lineOrCommaParts = strippedBrackets
-    .split(/[,\n;\r]+/)
+    .split(/[,\n;\r|]+/)
     .map((part) => part.trim())
     .filter(Boolean);
 
@@ -258,11 +262,11 @@ function getCombinedErrorText(error) {
   return parts.filter(Boolean).join(' ').toLowerCase();
 }
 
-export function isAuthKeyError(error) {
+export function isStrictKeyAuthError(error) {
   const status = getErrorStatus(error);
-  if (status === 401 || status === 403) return true;
+  if (status === 401) return true;
   const msg = getCombinedErrorText(error);
-  const hasAuthPattern = (
+  const hasStrictPattern = (
     msg.includes('api_key_invalid')
     || msg.includes('api key not valid')
     || msg.includes('api key invalid')
@@ -271,10 +275,24 @@ export function isAuthKeyError(error) {
     || msg.includes('key_invalid')
     || msg.includes('access_token_type_unsupported')
     || msg.includes('unauthenticated')
-    || msg.includes('permission_denied')
+    || msg.includes('api_key_http_referrer_blocked')
+    || msg.includes('referer')
+    || msg.includes('referrer')
+    || msg.includes('api_key_ip_address_blocked')
+    || msg.includes('api_key_service_blocked')
+    || msg.includes('service_disabled')
+    || msg.includes('has not been used in project')
   );
-  if (hasAuthPattern) return true;
+  if (hasStrictPattern) return true;
   return status === 400 && (msg.includes('api key') || msg.includes('api_key'));
+}
+
+export function isAuthKeyError(error) {
+  const status = getErrorStatus(error);
+  if (status === 401 || status === 403) return true;
+  if (isStrictKeyAuthError(error)) return true;
+  const msg = getCombinedErrorText(error);
+  return msg.includes('permission_denied');
 }
 
 export function isQuotaExhaustedError(error) {
@@ -448,14 +466,7 @@ export function rotateGeminiKeys(env, model = '', now = Date.now()) {
 }
 
 export function createGeminiClient(apiKey) {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build'
-      }
-    }
-  });
+  return new GoogleGenAI({ apiKey });
 }
 
 export function sanitizeSecretFromErrorMessage(message) {
@@ -465,6 +476,84 @@ export function sanitizeSecretFromErrorMessage(message) {
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
     .replace(/\bGEMINI_(?:API_)?KEYS?(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
+}
+
+function extractUpstreamErrorDetail(error) {
+  const status = getErrorStatus(error);
+  const raw = error instanceof Error
+    ? error.message
+    : (typeof error === 'string' ? error : (typeof error?.error?.message === 'string' ? error.error.message : ''));
+  let cleanMessage = String(raw || '').trim();
+  if (cleanMessage.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleanMessage);
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        cleanMessage = parsed.error.message.trim();
+      }
+    } catch {
+      // Keep original string if JSON parsing fails.
+    }
+  }
+  return {
+    status,
+    combined: getCombinedErrorText(error),
+    detail: sanitizeSecretFromErrorMessage(cleanMessage).slice(0, 180)
+  };
+}
+
+export function getAuthErrorDiagnostic(error) {
+  const { status, combined, detail } = extractUpstreamErrorDetail(error);
+  let reason = 'AUTH_ERROR';
+  let hint = '';
+
+  if (combined.includes('referer') || combined.includes('referrer') || combined.includes('api_key_http_referrer_blocked')) {
+    reason = 'HTTP_REFERRER_BLOCKED';
+    hint = 'السبب من Google: المفتاح مقيد بروابط مواقع (HTTP Referrer) وهذا يمنع الـ Worker من استخدامه؛ اجعل قيود التطبيق "None" من Google Cloud Console.';
+  } else if (combined.includes('ip_address') || combined.includes('ip address') || combined.includes('api_key_ip_address_blocked')) {
+    reason = 'IP_ADDRESS_BLOCKED';
+    hint = 'السبب من Google: المفتاح مقيد بعناوين IP محددة؛ أزل قيد IP لأن Cloudflare Worker يتصل بعناوين متغيرة.';
+  } else if (combined.includes('service_disabled') || combined.includes('api_key_service_blocked') || combined.includes('has not been used') || combined.includes('is disabled')) {
+    reason = 'SERVICE_DISABLED';
+    hint = 'السبب من Google: خدمة Generative Language API غير مفعّلة للمشروع أو محظورة على هذا المفتاح.';
+  } else if (combined.includes('expired')) {
+    reason = 'API_KEY_EXPIRED';
+    hint = 'السبب من Google: انتهت صلاحية المفتاح أو تم تجديده.';
+  } else if (combined.includes('api_key_invalid') || combined.includes('api key not valid') || combined.includes('invalid api key') || combined.includes('key_invalid')) {
+    reason = 'API_KEY_INVALID';
+    hint = 'السبب من Google: المفتاح غير صحيح أو تم حذفه/إلغاؤه.';
+  } else if (combined.includes('access_token_type_unsupported') || status === 401) {
+    reason = 'UNAUTHENTICATED';
+    hint = 'السبب من Google: فشل التحقق من نوع المفتاح أو صلاحيته (401).';
+  } else if (status === 403 || combined.includes('permission_denied')) {
+    reason = 'PERMISSION_DENIED';
+    hint = detail
+      ? `تفاصيل Google (403): ${detail}`
+      : 'السبب من Google: تم رفض الإذن للمفتاح (403).';
+  } else if (detail) {
+    hint = `تفاصيل Google${status ? ` (${status})` : ''}: ${detail}`;
+  }
+
+  return { status: status || 0, reason, detail, hint };
+}
+
+export function buildWorkerInvalidKeysError(error, triedKeys = 1, quotaMeta = undefined) {
+  const diagnostic = getAuthErrorDiagnostic(error);
+  const fullMessage = diagnostic.hint
+    ? `${WORKER_INVALID_KEYS_ERROR_MESSAGE} (${diagnostic.hint})`
+    : WORKER_INVALID_KEYS_ERROR_MESSAGE;
+  const invalidErr = new Error(fullMessage);
+  invalidErr.status = diagnostic.status === 401 || diagnostic.status === 403 ? diagnostic.status : 400;
+  invalidErr.allKeysAuthInvalid = true;
+  invalidErr.triedKeys = triedKeys;
+  invalidErr.authDiagnostic = {
+    status: diagnostic.status,
+    reason: diagnostic.reason,
+    detail: diagnostic.detail
+  };
+  if (quotaMeta !== undefined) {
+    invalidErr.quotaMeta = quotaMeta;
+  }
+  return invalidErr;
 }
 
 export async function runWithRotatedGeminiKeys(env, taskFn, { model = '', now = Date.now() } = {}) {
@@ -518,11 +607,7 @@ export async function runWithRotatedGeminiKeys(env, taskFn, { model = '', now = 
           throw userKeyErr;
         }
         if (authInvalidCount >= keysToTry.length && !lastNonAuthError) {
-          const invalidErr = new Error(WORKER_INVALID_KEYS_ERROR_MESSAGE);
-          invalidErr.status = status === 401 || status === 403 ? status : 400;
-          invalidErr.allKeysAuthInvalid = true;
-          invalidErr.triedKeys = keysToTry.length;
-          throw invalidErr;
+          throw buildWorkerInvalidKeysError(error, keysToTry.length);
         }
         throw lastNonAuthError || error;
       }

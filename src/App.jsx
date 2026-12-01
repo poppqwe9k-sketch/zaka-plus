@@ -144,16 +144,6 @@ import {
 } from './utils/pacificTime.js';
 import { buildSharePayload, shareOrCopyApp } from './utils/shareApp.js';
 import { buildVoiceSystemInstruction } from './utils/voiceCall.js';
-import {
-  deleteOfflineModel,
-  generateOfflineReply,
-  getLastOfflineError,
-  getOfflineText,
-  isOfflineModelDownloaded,
-  isOfflineModelEnabled,
-  isWebGPUSupported,
-  loadOfflineEngine
-} from './utils/offlineModel.js';
 import { classifyQuery } from './shared/queryRouter.js';
 import {
   buildAnswerCacheKey,
@@ -162,22 +152,6 @@ import {
   isCacheableTurn,
   setCachedAnswer
 } from './utils/answerCache.js';
-import {
-  consumeAgentCredit,
-  grantAgentCredits,
-  hasAgentCredit,
-  loadAgentCredits,
-  saveAgentCredits
-} from './utils/agentCredits.js';
-import { isRewardedAdAvailable, showRewardedAd } from './utils/rewardedAds.js';
-import {
-  buildUserKeyHeaders,
-  clearUserGeminiKey,
-  isValidGeminiKeyFormat,
-  loadUserGeminiKey,
-  maskGeminiKey,
-  saveUserGeminiKey
-} from './utils/userGeminiKey.js';
 import {
   DEFAULT_MAP_CENTER,
   GMP_QUOTA_DOCS_URL,
@@ -625,22 +599,7 @@ export default function App() {
     cacheCleared: 'تم مسح الإجابات المحفوظة ✓',
     selfReview: 'المراجعة الذاتية',
     selfReviewDesc: 'يراجع إجابات الوكيل والأسئلة المعقدة ويصحح الأخطاء قبل الإرسال (أبطأ قليلاً).',
-    agentTasksLeft: 'مهام الوكيل المتبقية اليوم',
-    watchAd: '🎬 شاهد إعلان واكسب مهمة',
-    adLoading: 'جاري تحميل الإعلان…',
-    adOnlyApp: 'الإعلانات المكافئة متاحة بتطبيق الأندرويد فقط.',
-    adFailed: 'ما اكتمل الإعلان، ما انضافت مهمة. جرّب مرة ثانية.',
-    adRewarded: 'انضافت مهمة وكيل جديدة ✓',
-    noAgentCredits: 'خلصت مهام الوكيل لليوم. تتجدد تلقائياً بعد 24 ساعة، أو شاهد إعلان واكسب مهمة، أو أضف مفتاح Gemini الخاص بك من الإعدادات.',
-    cachedBadge: '⚡ إجابة محفوظة (بدون استهلاك رصيد)',
-    ownKey: 'مفتاح Gemini الخاص بي',
-    ownKeyDesc: 'استخدم مفتاحك من Google AI Studio بدل مفاتيح التطبيق: بدون حدود رصيد. يُحفظ على جهازك فقط ولا يُخزَّن على السيرفر.',
-    ownKeyPlaceholder: 'AIza…',
-    ownKeySave: 'حفظ المفتاح',
-    ownKeyRemove: 'حذف المفتاح',
-    ownKeyInvalid: 'صيغة المفتاح غير صحيحة. لازم يبدأ بـ AIza.',
-    ownKeyActive: 'مفعّل',
-    ownKeyGet: 'احصل على مفتاح مجاني'
+    cachedBadge: '⚡ إجابة محفوظة (بدون استهلاك رصيد)'
   } : {
     sectionTitle: 'Zaka agent',
     autoRoute: 'Smart routing',
@@ -651,22 +610,7 @@ export default function App() {
     cacheCleared: 'Saved answers cleared ✓',
     selfReview: 'Self-review',
     selfReviewDesc: 'Reviews agent and complex answers and fixes mistakes before sending (slightly slower).',
-    agentTasksLeft: 'Agent tasks left today',
-    watchAd: '🎬 Watch an ad to earn a task',
-    adLoading: 'Loading ad…',
-    adOnlyApp: 'Rewarded ads are only available in the Android app.',
-    adFailed: 'The ad was not completed, no task was added. Try again.',
-    adRewarded: 'A new agent task was added ✓',
-    noAgentCredits: 'You have used all agent tasks for today. They renew after 24 hours, or watch an ad to earn a task, or add your own Gemini key in Settings.',
-    cachedBadge: '⚡ Saved answer (no credits used)',
-    ownKey: 'My own Gemini key',
-    ownKeyDesc: 'Use your Google AI Studio key instead of the app keys: no credit limits. Stored only on your device, never on the server.',
-    ownKeyPlaceholder: 'AIza…',
-    ownKeySave: 'Save key',
-    ownKeyRemove: 'Remove key',
-    ownKeyInvalid: 'Invalid key format. It must start with AIza.',
-    ownKeyActive: 'Active',
-    ownKeyGet: 'Get a free key'
+    cachedBadge: '⚡ Saved answer (no credits used)'
   };
 
   const readBoolPref = (key, fallback) => {
@@ -687,162 +631,16 @@ export default function App() {
   const [autoRoute, setAutoRoute] = useState(() => readBoolPref('zaka-auto-route', true));
   const [answerCacheEnabled, setAnswerCacheEnabled] = useState(() => readBoolPref('zaka-answer-cache', true));
   const [selfReviewEnabled, setSelfReviewEnabled] = useState(() => readBoolPref('zaka-self-review', true));
-  const [userGeminiKey, setUserGeminiKey] = useState(() => loadUserGeminiKey());
-  const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
   const [zakaNotice, setZakaNotice] = useState('');
-  const [agentCredits, setAgentCredits] = useState(() => loadAgentCredits(''));
-  const [agentCreditsBlocked, setAgentCreditsBlocked] = useState(false);
-  const [adLoading, setAdLoading] = useState(false);
-  const agentCreditsUid = currentUser?.uid || '';
-
-  useEffect(() => {
-    setAgentCredits(loadAgentCredits(agentCreditsUid));
-  }, [agentCreditsUid]);
 
   function toggleZakaPref(key, setter, value) {
     setter(value);
     writeBoolPref(key, value);
   }
 
-  function handleSaveGeminiKey() {
-    const value = geminiKeyDraft.trim();
-    if (!isValidGeminiKeyFormat(value) || !saveUserGeminiKey(value)) {
-      setZakaNotice(ZAKA_TEXT.ownKeyInvalid);
-      return;
-    }
-    setUserGeminiKey(value);
-    setGeminiKeyDraft('');
-    setZakaNotice('');
-    setAgentCreditsBlocked(false);
-  }
-
-  function handleRemoveGeminiKey() {
-    clearUserGeminiKey();
-    setUserGeminiKey('');
-  }
-
   async function handleClearAnswerCache() {
     await clearAnswerCache();
     setZakaNotice(ZAKA_TEXT.cacheCleared);
-  }
-
-  async function handleWatchRewardedAd() {
-    if (!isRewardedAdAvailable()) {
-      setZakaNotice(ZAKA_TEXT.adOnlyApp);
-      return;
-    }
-    setAdLoading(true);
-    setZakaNotice('');
-    try {
-      const rewarded = await showRewardedAd();
-      if (!rewarded) {
-        setZakaNotice(ZAKA_TEXT.adFailed);
-        return;
-      }
-      setAgentCredits((prev) => {
-        const next = grantAgentCredits(prev);
-        saveAgentCredits(next, agentCreditsUid);
-        return next;
-      });
-      setAgentCreditsBlocked(false);
-      setZakaNotice(ZAKA_TEXT.adRewarded);
-    } catch (adErr) {
-      console.error('Rewarded ad failed:', adErr);
-      setZakaNotice(ZAKA_TEXT.adFailed);
-    } finally {
-      setAdLoading(false);
-    }
-  }
-
-  // Offline mode: on-device model status ('idle' | 'downloading' | 'ready' | 'unsupported' | 'error')
-  const [offlineModel, setOfflineModel] = useState({ status: 'idle', progress: 0 });
-  const offlineText = getOfflineText(langMeta.code);
-
-  useEffect(() => {
-    if (!isWebGPUSupported()) {
-      setOfflineModel({ status: 'unsupported', progress: 0 });
-      return;
-    }
-    if (!isOfflineModelEnabled()) return;
-    isOfflineModelDownloaded().then((downloaded) => {
-      if (downloaded) setOfflineModel({ status: 'ready', progress: 100 });
-    });
-  }, []);
-
-  async function handleDownloadOfflineModel() {
-    setOfflineModel({ status: 'downloading', progress: 0 });
-    try {
-      await loadOfflineEngine((progress) => {
-        setOfflineModel({ status: 'downloading', progress });
-      });
-      setOfflineModel({ status: 'ready', progress: 100 });
-    } catch (err) {
-      console.error('Offline model download failed:', err);
-      setOfflineModel({
-        status: (err?.message === 'webgpu-unsupported' || err?.message === 'no-gpu-adapter') ? 'unsupported' : 'error',
-        progress: 0
-      });
-    }
-  }
-
-  async function handleDeleteOfflineModel() {
-    await deleteOfflineModel();
-    setOfflineModel({ status: 'idle', progress: 0 });
-  }
-
-  async function handleOfflineSubmit(userText) {
-    const now = Date.now();
-    const userMessage = { id: createId('msg'), role: 'user', content: userText, createdAt: now };
-    const replyId = createId('msg');
-    const pendingReply = {
-      id: replyId,
-      role: 'assistant',
-      content: '…',
-      offline: true,
-      createdAt: now + 1
-    };
-
-    let targetChatId = activeChatIdRef.current;
-    const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
-    const history = [...(currentChatObj?.messages || []), userMessage]
-      .map((m) => ({ role: m.role, content: m.content }));
-
-    if (!targetChatId || !currentChatObj) {
-      targetChatId = createId('chat');
-      activeChatIdRef.current = targetChatId;
-      const newChat = {
-        id: targetChatId,
-        title: userText.slice(0, 48) || t.defaultChatTitle,
-        createdAt: now,
-        updatedAt: now,
-        messages: [userMessage, pendingReply]
-      };
-      setChats((prev) => [newChat, ...prev]);
-      setActiveChatId(targetChatId);
-    } else {
-      setChats((prev) => prev.map((chat) => (chat.id === targetChatId
-        ? { ...chat, updatedAt: now, messages: [...chat.messages, userMessage, pendingReply] }
-        : chat)));
-    }
-
-    setInput('');
-    setError('');
-    setIsSending(true);
-    try {
-      const reply = await generateOfflineReply(history, {
-        langCode: langMeta.code,
-        onToken: (partial) => updateMessageInChat(targetChatId, replyId, (m) => ({ ...m, content: partial }))
-      });
-      updateMessageInChat(targetChatId, replyId, (m) => ({
-        ...m,
-        content: `${reply || t.genericError}\n\n_${offlineText.badge}_`
-      }));
-    } catch (err) {
-      console.error('Offline reply failed:', err);
-      updateMessageInChat(targetChatId, replyId, (m) => ({ ...m, content: t.genericError }));
-    } finally {
-      setIsSending(false);
-    }
   }
 
   useEffect(() => {
@@ -1920,8 +1718,7 @@ export default function App() {
       setCredits(currentCredits);
     }
 
-    const usingOwnKey = Boolean(userGeminiKey);
-    const hydrogenExhausted = !usingOwnKey && hasExhaustedDailyHydrogenAttempts({
+    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
       usedCount: currentHydrogenUsed,
       dailyLimit: userLimit
     });
@@ -2181,7 +1978,7 @@ export default function App() {
 
       const response = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...buildUserKeyHeaders(userGeminiKey) },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages: historyPayload,
           attachments: outgoingAttachments.length ? outgoingAttachments : undefined,
@@ -2191,8 +1988,8 @@ export default function App() {
           selectedModel: useFallbackMode ? FAST_MODEL_TIER : turnTier,
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
-          plusPlusUsedCount: usingOwnKey ? 0 : currentHydrogenUsed,
-          hasUpgradedPlan: usingOwnKey || userLimit > DAILY_HYDROGEN_LIMIT,
+          plusPlusUsedCount: currentHydrogenUsed,
+          hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
           deepThinking: settings.deepThinking,
           selfReview: Boolean(selfReviewEnabled && routeDecision?.complex && !isWebsiteBuilderTurn && !resolvedYouTubeVideoUrl),
           smartCode: Boolean(settings.smartCode),
@@ -2233,9 +2030,6 @@ export default function App() {
           });
         }
         const serverErr = data?.error || data?.message || readableRaw;
-        if (data?.errorCode === 'USER_KEY_INVALID') {
-          throw new Error(serverErr);
-        }
         if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
           setGlobalCapacityExhausted(true);
           throw new Error(t.globalQuotaExhaustedMessage);
@@ -2332,7 +2126,7 @@ export default function App() {
           });
       }
 
-      const canDeductHydrogenAttempt = !usingOwnKey && shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
+      const canDeductHydrogenAttempt = shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
         responseOk: response.ok,
         ok: data?.ok,
         status: response.status,
@@ -2501,19 +2295,11 @@ export default function App() {
       setCredits(currentCredits);
     }
 
-    const usingOwnKey = Boolean(userGeminiKey);
-    const hydrogenExhausted = !usingOwnKey && hasExhaustedDailyHydrogenAttempts({
+    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
       usedCount: currentHydrogenUsed,
       dailyLimit: userLimit
     });
     const useFallbackMode = activeModelTier === FAST_MODEL_TIER || hydrogenExhausted;
-
-    // Each agent task uses 1 agent credit (not needed with the user's own Gemini key).
-    if (!usingOwnKey && !hasAgentCredit(agentCredits)) {
-      setAgentCreditsBlocked(true);
-      return { error: ZAKA_TEXT.noAgentCredits, blocked: true };
-    }
-    setAgentCreditsBlocked(false);
 
     const now = Date.now();
     const userMessage = {
@@ -2587,7 +2373,7 @@ export default function App() {
 
       const response = await fetch('/api/agent', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...buildUserKeyHeaders(userGeminiKey) },
+        headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
           goal: trimmed,
@@ -2596,8 +2382,8 @@ export default function App() {
           selectedModel: useFallbackMode ? FAST_MODEL_TIER : activeModelTier,
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
-          plusPlusUsedCount: usingOwnKey ? 0 : currentHydrogenUsed,
-          hasUpgradedPlan: usingOwnKey || userLimit > DAILY_HYDROGEN_LIMIT,
+          plusPlusUsedCount: currentHydrogenUsed,
+          hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
           deepThinking: settings.deepThinking,
           selfReview: selfReviewEnabled,
           maxSteps: AGENT_MAX_STEPS
@@ -2614,9 +2400,6 @@ export default function App() {
           data = {};
         }
         const serverErr = data?.error || data?.message || t.genericError;
-        if (data?.errorCode === 'USER_KEY_INVALID') {
-          throw new Error(serverErr);
-        }
         if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
           setGlobalCapacityExhausted(true);
           throw new Error(t.globalQuotaExhaustedMessage);
@@ -2781,15 +2564,6 @@ export default function App() {
         { syncCloud: true }
       );
 
-      // The task finished successfully: use 1 agent credit.
-      if (!usingOwnKey) {
-        setAgentCredits((prev) => {
-          const next = consumeAgentCredit(prev);
-          saveAgentCredits(next, agentCreditsUid);
-          return next;
-        });
-      }
-
       const usedFallback = Boolean(finalPayload.usedFallback);
       const primaryExhausted = Boolean(finalPayload.primaryCapacityExhausted);
       const usedPlusPlus = finalPayload.model === GEMINI_HYDROGEN_MODEL_ID
@@ -2837,7 +2611,7 @@ export default function App() {
           });
       }
 
-      const canDeductHydrogenAttempt = !usingOwnKey && shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
+      const canDeductHydrogenAttempt = shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
         responseOk: true,
         ok: true,
         status: 200,
@@ -3317,11 +3091,7 @@ export default function App() {
 
     if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       setIsOnline(false);
-      if (offlineModel.status === 'ready' && trimmed) {
-        await handleOfflineSubmit(trimmed);
-        return;
-      }
-      setError(offlineModel.status === 'unsupported' ? offlineText.unsupported : offlineText.notReady);
+      setError(t.offlineSendError);
       return;
     }
 
@@ -4178,15 +3948,6 @@ export default function App() {
 
         <div className="composer-area">
           <div className="composer-inner">
-          {agentCreditsBlocked && !userGeminiKey && (
-            <div className="agent-credits-notice" role="alert">
-              <span>{ZAKA_TEXT.noAgentCredits}</span>
-              <button type="button" onClick={handleWatchRewardedAd} disabled={adLoading}>
-                {adLoading ? ZAKA_TEXT.adLoading : ZAKA_TEXT.watchAd}
-              </button>
-              {zakaNotice && <small>{zakaNotice}</small>}
-            </div>
-          )}
           {error && (
             <div
               className={error === t.globalQuotaExhaustedMessage ? 'global-quota-notice' : 'chat-error'}
@@ -4469,7 +4230,7 @@ export default function App() {
               onKeyDown={handleKeyDown}
               placeholder={
                 !isOnline
-                  ? (offlineModel.status === 'ready' ? t.placeholder : t.offlinePlaceholder)
+                  ? t.offlinePlaceholder
                   : (videoMode
                     ? t.videoModePlaceholder
                     : (imageMode
@@ -4766,6 +4527,7 @@ export default function App() {
                   <button type="button" className="settings-secondary-button" onClick={handleClearAnswerCache}>
                     {ZAKA_TEXT.clearCache}
                   </button>
+                  {zakaNotice && <small>{zakaNotice}</small>}
                 </div>
                 <div className="settings-row">
                   <div>
@@ -4780,98 +4542,6 @@ export default function App() {
                     />
                     <span className="settings-slider" />
                   </label>
-                </div>
-                <div className="settings-column">
-                  <div className="settings-item-title">
-                    {ZAKA_TEXT.agentTasksLeft}: {userGeminiKey ? '∞' : agentCredits.remaining}
-                  </div>
-                  {!userGeminiKey && (
-                    <button
-                      type="button"
-                      className="settings-secondary-button"
-                      onClick={handleWatchRewardedAd}
-                      disabled={adLoading}
-                    >
-                      {adLoading ? ZAKA_TEXT.adLoading : ZAKA_TEXT.watchAd}
-                    </button>
-                  )}
-                </div>
-                <div className="settings-column">
-                  <div className="settings-item-title">
-                    {ZAKA_TEXT.ownKey}
-                    {userGeminiKey ? ` — ${ZAKA_TEXT.ownKeyActive} (${maskGeminiKey(userGeminiKey)})` : ''}
-                  </div>
-                  <small>{ZAKA_TEXT.ownKeyDesc}</small>
-                  {userGeminiKey ? (
-                    <button type="button" className="settings-secondary-button" onClick={handleRemoveGeminiKey}>
-                      {ZAKA_TEXT.ownKeyRemove}
-                    </button>
-                  ) : (
-                    <>
-                      <input
-                        type="password"
-                        className="settings-text-input"
-                        dir="ltr"
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder={ZAKA_TEXT.ownKeyPlaceholder}
-                        value={geminiKeyDraft}
-                        onChange={(e) => setGeminiKeyDraft(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="settings-secondary-button"
-                        onClick={handleSaveGeminiKey}
-                        disabled={!geminiKeyDraft.trim()}
-                      >
-                        {ZAKA_TEXT.ownKeySave}
-                      </button>
-                      <small>
-                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
-                          {ZAKA_TEXT.ownKeyGet}
-                        </a>
-                      </small>
-                    </>
-                  )}
-                  {zakaNotice && !agentCreditsBlocked && <small>{zakaNotice}</small>}
-                </div>
-              </div>
-
-              <div className="settings-section">
-                <h3>{offlineText.sectionTitle}</h3>
-                <div className="settings-column">
-                  <small>{offlineText.desc}</small>
-                  {offlineModel.status === 'unsupported' && <small>{offlineText.unsupported}</small>}
-                  {offlineModel.status === 'error' && (
-                    <small>
-                      {offlineText.failed}
-                      {getLastOfflineError() ? ` (${getLastOfflineError()})` : ''}
-                    </small>
-                  )}
-                  {offlineModel.status === 'downloading' && (
-                    <>
-                      <small>{offlineText.downloading} {offlineModel.progress}%</small>
-                      <progress max="100" value={offlineModel.progress} style={{ width: '100%' }} />
-                    </>
-                  )}
-                  {offlineModel.status === 'ready' && (
-                    <>
-                      <small>{offlineText.ready}</small>
-                      <button type="button" className="settings-secondary-button" onClick={handleDeleteOfflineModel}>
-                        {offlineText.remove}
-                      </button>
-                    </>
-                  )}
-                  {(offlineModel.status === 'idle' || offlineModel.status === 'error') && (
-                    <button
-                      type="button"
-                      className="settings-secondary-button"
-                      onClick={handleDownloadOfflineModel}
-                      disabled={!isOnline}
-                    >
-                      {offlineText.download}
-                    </button>
-                  )}
                 </div>
               </div>
 
