@@ -287,3 +287,28 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-app *, .chat-app *::before, .chat-app *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* All mode buttons in one row under the input; swipe sideways to see more */
+.composer-tools-bottom {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.composer-tools-bottom::-webkit-scrollbar { display: none; }
+.composer-tools-bottom > button { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; }
+.composer-tools-bottom .bug-fixer-button {
+  min-height: 33px;
+  padding: 0 13px;
+  gap: 7px;
+  font-size: 13px;
+}
+.composer-tools-bottom .bug-fixer-button svg { width: 15px; height: 15px; }
+@media (max-width: 600px) {
+  .composer-tools-bottom .bug-fixer-button { min-height: 31px; padding: 0 10px; gap: 5px; font-size: 12px; }
+  .composer-tools-bottom .bug-fixer-button svg { width: 14px; height: 14px; }
+}
