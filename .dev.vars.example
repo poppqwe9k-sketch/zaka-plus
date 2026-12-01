@@ -1,8 +1,6 @@
-# Local Cloudflare Worker secret variables. Copy this file to .dev.vars,
-# then replace placeholders locally. Never commit real keys.
-GEMINI_API_KEY=replace-with-your-private-key
-GEMINI_KEYS=
-GEMINI_KEY=
+# Local Cloudflare Worker secret variables. Copy this file to `.dev.vars` and fill in only the keys you have.
+# Keep real credentials out of Git. The Worker accepts GEMINI_API_KEY and numbered GEMINI_KEY_1..GEMINI_KEY_30.
+GEMINI_API_KEY=
 GEMINI_KEY_1=
 GEMINI_KEY_2=
 GEMINI_KEY_3=
@@ -22,7 +20,18 @@ GEMINI_KEY_16=
 GEMINI_KEY_17=
 GEMINI_KEY_18=
 GEMINI_KEY_19=
+GEMINI_KEY_20=
+GEMINI_KEY_21=
+GEMINI_KEY_22=
+GEMINI_KEY_23=
+GEMINI_KEY_24=
+GEMINI_KEY_25=
+GEMINI_KEY_26=
+GEMINI_KEY_27=
+GEMINI_KEY_28=
+GEMINI_KEY_29=
+GEMINI_KEY_30=
 GEMINI_MODE=plus
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-2.5-flash
 GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
 GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com/v1beta
