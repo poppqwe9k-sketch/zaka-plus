@@ -4289,99 +4289,6 @@ export default function App() {
               )}
             </div>
 
-            <button
-              type="button"
-              data-testid="bug-fixer-button"
-              className={`bug-fixer-button ${settings.bugFixer ? 'bug-fixer-active' : ''}`}
-              aria-pressed={Boolean(settings.bugFixer)}
-              onClick={() => {
-                const next = !settings.bugFixer;
-                updateSetting('bugFixer', next);
-                if (next && imageMode) {
-                  setImageMode(false);
-                }
-                if (next && videoMode) {
-                  setVideoMode(false);
-                }
-                if (next && settings.websiteBuilder) {
-                  updateSetting('websiteBuilder', false);
-                }
-                if (next && settings.agentMode) {
-                  updateSetting('agentMode', false);
-                }
-              }}
-            >
-              <BugFixerIcon />
-              <span>{t.bugFixer}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="website-builder-button"
-              className={`bug-fixer-button website-builder-button ${settings.websiteBuilder ? 'bug-fixer-active' : ''}`}
-              aria-pressed={Boolean(settings.websiteBuilder)}
-              onClick={() => {
-                const next = !settings.websiteBuilder;
-                updateSetting('websiteBuilder', next);
-                if (next) {
-                  if (imageMode) setImageMode(false);
-                  if (videoMode) setVideoMode(false);
-                  if (settings.smartCode) updateSetting('smartCode', false);
-                  if (settings.bugFixer) updateSetting('bugFixer', false);
-                  if (settings.agentMode) updateSetting('agentMode', false);
-                }
-              }}
-            >
-              <WebsiteBuilderIcon />
-              <span>{t.websiteBuilder}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="agent-mode-button"
-              className={`bug-fixer-button agent-mode-button ${settings.agentMode ? 'bug-fixer-active' : ''}`}
-              aria-pressed={Boolean(settings.agentMode)}
-              onClick={() => {
-                const next = !settings.agentMode;
-                updateSetting('agentMode', next);
-                if (next) {
-                  if (imageMode) setImageMode(false);
-                  if (videoMode) setVideoMode(false);
-                  if (settings.smartCode) updateSetting('smartCode', false);
-                  if (settings.bugFixer) updateSetting('bugFixer', false);
-                  if (settings.websiteBuilder) updateSetting('websiteBuilder', false);
-                }
-              }}
-            >
-              <AgentModeIcon />
-              <span>{t.agentMode}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="video-mode-button"
-              className={`bug-fixer-button video-mode-button ${videoMode ? 'bug-fixer-active' : ''}`}
-              aria-pressed={videoMode}
-              onClick={() => {
-                const next = !videoMode;
-                setVideoMode(next);
-                if (next) {
-                  if (imageMode) setImageMode(false);
-                  if (settings.smartCode || settings.bugFixer || settings.websiteBuilder || settings.agentMode) {
-                    setSettings((prev) => normalizeSettings({
-                      ...prev,
-                      smartCode: false,
-                      bugFixer: false,
-                      websiteBuilder: false,
-                      agentMode: false
-                    }));
-                  }
-                }
-              }}
-            >
-              <VideoModeIcon />
-              <span>{t.videoMode}</span>
-            </button>
           </div>
 
           {isListening && (
@@ -4664,6 +4571,100 @@ export default function App() {
             >
               <SmartCodeIcon />
               <span>{t.smartCode}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="bug-fixer-button"
+              className={`bug-fixer-button ${settings.bugFixer ? 'bug-fixer-active' : ''}`}
+              aria-pressed={Boolean(settings.bugFixer)}
+              onClick={() => {
+                const next = !settings.bugFixer;
+                updateSetting('bugFixer', next);
+                if (next && imageMode) {
+                  setImageMode(false);
+                }
+                if (next && videoMode) {
+                  setVideoMode(false);
+                }
+                if (next && settings.websiteBuilder) {
+                  updateSetting('websiteBuilder', false);
+                }
+                if (next && settings.agentMode) {
+                  updateSetting('agentMode', false);
+                }
+              }}
+            >
+              <BugFixerIcon />
+              <span>{t.bugFixer}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="website-builder-button"
+              className={`bug-fixer-button website-builder-button ${settings.websiteBuilder ? 'bug-fixer-active' : ''}`}
+              aria-pressed={Boolean(settings.websiteBuilder)}
+              onClick={() => {
+                const next = !settings.websiteBuilder;
+                updateSetting('websiteBuilder', next);
+                if (next) {
+                  if (imageMode) setImageMode(false);
+                  if (videoMode) setVideoMode(false);
+                  if (settings.smartCode) updateSetting('smartCode', false);
+                  if (settings.bugFixer) updateSetting('bugFixer', false);
+                  if (settings.agentMode) updateSetting('agentMode', false);
+                }
+              }}
+            >
+              <WebsiteBuilderIcon />
+              <span>{t.websiteBuilder}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="agent-mode-button"
+              className={`bug-fixer-button agent-mode-button ${settings.agentMode ? 'bug-fixer-active' : ''}`}
+              aria-pressed={Boolean(settings.agentMode)}
+              onClick={() => {
+                const next = !settings.agentMode;
+                updateSetting('agentMode', next);
+                if (next) {
+                  if (imageMode) setImageMode(false);
+                  if (videoMode) setVideoMode(false);
+                  if (settings.smartCode) updateSetting('smartCode', false);
+                  if (settings.bugFixer) updateSetting('bugFixer', false);
+                  if (settings.websiteBuilder) updateSetting('websiteBuilder', false);
+                }
+              }}
+            >
+              <AgentModeIcon />
+              <span>{t.agentMode}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="video-mode-button"
+              className={`bug-fixer-button video-mode-button ${videoMode ? 'bug-fixer-active' : ''}`}
+              aria-pressed={videoMode}
+              onClick={() => {
+                const next = !videoMode;
+                setVideoMode(next);
+                if (next) {
+                  if (imageMode) setImageMode(false);
+                  if (settings.smartCode || settings.bugFixer || settings.websiteBuilder || settings.agentMode) {
+                    setSettings((prev) => normalizeSettings({
+                      ...prev,
+                      smartCode: false,
+                      bugFixer: false,
+                      websiteBuilder: false,
+                      agentMode: false
+                    }));
+                  }
+                }
+              }}
+            >
+              <VideoModeIcon />
+              <span>{t.videoMode}</span>
             </button>
           </div>
 
