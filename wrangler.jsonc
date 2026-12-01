@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "zaka-plus",
+  "name": "zaka-plus-web",
   "main": "worker.js",
   "compatibility_date": "2025-04-08",
   "ai": {
