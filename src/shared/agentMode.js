@@ -513,7 +513,20 @@ export function sanitizeAgentTask(rawTask, { forFirestore = false } = {}) {
     status: forFirestore && status === 'running' ? 'stopped' : status,
     maxSteps,
     steps,
-    files
+    files,
+    // Plan shown before execution (max 8 short lines) + current phase + self-review result.
+    plan: Array.isArray(rawTask.plan)
+      ? rawTask.plan
+        .filter((p) => typeof p === 'string' && p.trim())
+        .map((p) => p.trim().slice(0, 160))
+        .slice(0, maxSteps)
+      : [],
+    phase: ['planning', 'executing', 'reviewing', 'done'].includes(rawTask.phase)
+      ? (forFirestore && rawTask.phase !== 'done' ? 'done' : rawTask.phase)
+      : 'done',
+    ...(rawTask.review && typeof rawTask.review === 'object'
+      ? { review: { reviewed: Boolean(rawTask.review.reviewed), revised: Boolean(rawTask.review.revised) } }
+      : {})
   };
 }
 

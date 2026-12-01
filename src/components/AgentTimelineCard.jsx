@@ -42,6 +42,23 @@ function triggerTextFileDownload(file) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+const PHASE_TEXT = {
+  ar: {
+    plan: 'خطة الوكيل',
+    planning: 'جاري التخطيط…',
+    reviewing: '🔍 جاري مراجعة الإجابة قبل الإرسال…',
+    reviewedOk: '✓ تمت مراجعة الإجابة',
+    reviewedFixed: '✓ تمت مراجعة الإجابة وتصحيحها'
+  },
+  en: {
+    plan: 'Agent plan',
+    planning: 'Planning…',
+    reviewing: '🔍 Reviewing the answer before sending…',
+    reviewedOk: '✓ Answer reviewed',
+    reviewedFixed: '✓ Answer reviewed and corrected'
+  }
+};
+
 export default function AgentTimelineCard({ task, langCode = 'ar', t, onStop }) {
   if (!task || typeof task !== 'object') return null;
 
@@ -49,6 +66,10 @@ export default function AgentTimelineCard({ task, langCode = 'ar', t, onStop }) 
   const files = Array.isArray(task.files) ? task.files : [];
   const maxSteps = task.maxSteps || 8;
   const isRunning = task.status === 'running';
+  const plan = Array.isArray(task.plan) ? task.plan : [];
+  const phase = task.phase || 'done';
+  const phaseText = PHASE_TEXT[langCode] || PHASE_TEXT.en;
+  const completedCount = steps.filter((s) => s.status === 'completed').length;
 
   const statusLabel = isRunning
     ? t.agentRunning
@@ -89,6 +110,41 @@ export default function AgentTimelineCard({ task, langCode = 'ar', t, onStop }) 
           </button>
         )}
       </div>
+
+      {(plan.length > 0 || (isRunning && phase === 'planning')) && (
+        <div className="agent-plan" data-testid="agent-plan">
+          <div className="agent-plan-title">{phaseText.plan}</div>
+          {plan.length === 0 ? (
+            <div className="agent-plan-loading">{phaseText.planning}</div>
+          ) : (
+            <ol className="agent-plan-list">
+              {plan.map((item, idx) => {
+                const done = idx < completedCount || (!isRunning && task.status === 'completed');
+                const active = isRunning && phase === 'executing' && idx === completedCount;
+                return (
+                  <li
+                    key={`plan-${idx}`}
+                    className={`agent-plan-item${done ? ' is-done' : ''}${active ? ' is-active' : ''}`}
+                    dir="auto"
+                  >
+                    <span className="agent-plan-mark" aria-hidden="true">{done ? '✓' : (active ? '●' : idx + 1)}</span>
+                    <span>{item}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </div>
+      )}
+
+      {isRunning && phase === 'reviewing' && (
+        <div className="agent-review-status">{phaseText.reviewing}</div>
+      )}
+      {!isRunning && task.review?.reviewed && (
+        <div className="agent-review-status is-done">
+          {task.review.revised ? phaseText.reviewedFixed : phaseText.reviewedOk}
+        </div>
+      )}
 
       {steps.length > 0 ? (
         <ol className="agent-timeline-list" data-testid="agent-timeline-steps">

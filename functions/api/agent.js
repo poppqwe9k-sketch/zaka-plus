@@ -16,8 +16,12 @@ import {
   getServerQuotaSnapshot,
   isQuotaExhaustedError,
   runWithRotatedGeminiKeys,
-  sanitizeSecretFromErrorMessage
+  sanitizeSecretFromErrorMessage,
+  isUsingUserGeminiKey,
+  USER_KEY_INVALID_ERROR_MESSAGE,
+  withUserGeminiKey
 } from '../lib/geminiKeys.js';
+import { selfReviewAnswer } from '../lib/selfReview.js';
 import {
   AGENT_MAX_STEPS,
   buildAgentSystemDirective,
@@ -31,7 +35,7 @@ import { extractGroundingSources, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION } from './
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store'
 };
@@ -125,6 +129,56 @@ export const AGENT_FUNCTION_DECLARATIONS = [
     }
   }
 ];
+
+const PLAN_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    steps: { type: 'ARRAY', items: { type: 'STRING' } }
+  },
+  required: ['steps']
+};
+
+export function sanitizeAgentPlan(rawSteps, maxSteps = AGENT_MAX_STEPS) {
+  if (!Array.isArray(rawSteps)) return [];
+  return rawSteps
+    .filter((s) => typeof s === 'string' && s.trim())
+    .map((s) => s.trim().replace(/^\d+[.)-]\s*/, '').slice(0, 160))
+    .slice(0, Math.max(1, Math.min(AGENT_MAX_STEPS, maxSteps)));
+}
+
+/**
+ * Planning phase: the cheap fast model (router: simple job → flash-lite) writes a short step plan
+ * that is shown on screen before execution. Never throws; returns [] on failure.
+ */
+export async function generateAgentPlan(env, { goal, maxSteps = AGENT_MAX_STEPS, planFn = null } = {}) {
+  const prompt = [
+    `اكتب خطة تنفيذ مختصرة من ${Math.min(maxSteps, AGENT_MAX_STEPS)} خطوات كحد أقصى لتحقيق هدف المستخدم أدناه.`,
+    'كل خطوة جملة قصيرة واضحة بلغة المستخدم (بحث، قراءة رابط، حساب، إنشاء ملف، كتابة التقرير...).',
+    'المهام البسيطة تحتاج خطوة إلى ثلاث خطوات فقط. أعد JSON بالشكل {"steps":["..."]}.',
+    '',
+    `الهدف: ${String(goal || '').slice(0, 3000)}`
+  ].join('\n');
+  try {
+    let rawText = '';
+    if (typeof planFn === 'function') {
+      rawText = await planFn({ prompt });
+    } else {
+      rawText = await runWithRotatedGeminiKeys(env, async ({ apiKey }) => {
+        const client = createGeminiClient(apiKey);
+        const response = await client.models.generateContent({
+          model: GEMINI_FALLBACK_LITE_MODEL_ID,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: PLAN_SCHEMA }
+        });
+        return typeof response?.text === 'string' ? response.text : '';
+      }, { model: GEMINI_FALLBACK_LITE_MODEL_ID });
+    }
+    const cleaned = String(rawText || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
+    return sanitizeAgentPlan(JSON.parse(cleaned)?.steps, maxSteps);
+  } catch {
+    return [];
+  }
+}
 
 function json(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -500,8 +554,14 @@ export async function runAgentExecution({
   signal = null,
   onEvent = () => {},
   generateFn = null,
-  subToolGenerateFn = null
+  subToolGenerateFn = null,
+  planFn = null,
+  reviewFn = null,
+  enablePlanning = true,
+  enableSelfReview = true
 }) {
+  // In tests (generateFn given) planning/review run only when their own fakes are provided.
+  const testMode = typeof generateFn === 'function';
   const safeMaxSteps = Math.max(1, Math.min(AGENT_MAX_STEPS, Math.trunc(Number(maxSteps) || AGENT_MAX_STEPS)));
   const directive = [
     OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION,
@@ -510,6 +570,17 @@ export async function runAgentExecution({
       ? `[تفضيلات المستخدم الإضافية]:\n${systemInstruction.trim().slice(0, 1200)}`
       : ''
   ].filter(Boolean).join('\n\n');
+
+  // 1) Plan first and show it on screen.
+  let plan = [];
+  if (enablePlanning && (!testMode || typeof planFn === 'function') && !signal?.aborted) {
+    onEvent({ type: 'plan_start' });
+    plan = await generateAgentPlan(env, { goal, maxSteps: safeMaxSteps, planFn });
+    onEvent({ type: 'plan', plan });
+  }
+  const directiveWithPlan = plan.length > 0
+    ? `${directive}\n\n[خطة التنفيذ المعروضة للمستخدم — نفّذها بالترتيب، وتجاوز أي خطوة غير ضرورية، ولا تتجاوز ${safeMaxSteps} خطوات]:\n${plan.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
+    : directive;
 
   const contents = [];
   if (Array.isArray(history) && history.length > 0) {
@@ -545,7 +616,7 @@ export async function runAgentExecution({
     const turnResult = await generateWithFallbackModels({
       env,
       contents,
-      systemInstruction: directive,
+      systemInstruction: directiveWithPlan,
       tierConfig,
       includeTools: canCallTools,
       generateFn,
@@ -677,7 +748,7 @@ export async function runAgentExecution({
           parts: [{ text: 'قدّم الآن التقرير النهائي المرتب بالعربية بناءً على نتائج الخطوات المنفذة.' }]
         }
       ],
-      systemInstruction: directive,
+      systemInstruction: directiveWithPlan,
       tierConfig,
       includeTools: false,
       generateFn,
@@ -688,8 +759,20 @@ export async function runAgentExecution({
     finalReport = extractResponseText(synthesis.response) || 'اكتملت خطوات المهمة بنجاح.';
   }
 
+  // 2) Self-review the final report before sending it.
+  let review = null;
+  if (enableSelfReview && finalReport && !signal?.aborted && (!testMode || typeof reviewFn === 'function')) {
+    onEvent({ type: 'review_start' });
+    const reviewed = await selfReviewAnswer(env, { question: goal, answer: finalReport, generateFn: reviewFn });
+    finalReport = reviewed.answer;
+    review = { reviewed: !reviewed.skipped, revised: reviewed.revised };
+    onEvent({ type: 'review', ...review });
+  }
+
   return {
     aborted: false,
+    plan,
+    review,
     steps,
     files,
     report: finalReport,
@@ -699,8 +782,10 @@ export async function runAgentExecution({
   };
 }
 
-export async function handleAgent(request, env, deps = {}) {
-  const { generateFn = null, subToolGenerateFn = null } = deps;
+export async function handleAgent(request, rawEnv, deps = {}) {
+  const { generateFn = null, subToolGenerateFn = null, planFn = null, reviewFn = null } = deps;
+  // "My own Gemini key": when the user sent a valid key, use only that key for this request.
+  const env = withUserGeminiKey(request, rawEnv);
 
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -766,7 +851,10 @@ export async function handleAgent(request, env, deps = {}) {
           signal: request.signal,
           onEvent: sendEvent,
           generateFn,
-          subToolGenerateFn
+          subToolGenerateFn,
+          planFn,
+          reviewFn,
+          enableSelfReview: body?.selfReview !== false
         });
 
         if (result.aborted || request.signal?.aborted) {
@@ -783,6 +871,9 @@ export async function handleAgent(request, env, deps = {}) {
           type: 'final_report',
           ok: true,
           report: result.report,
+          plan: result.plan,
+          review: result.review,
+          usedUserKey: isUsingUserGeminiKey(env),
           steps: result.steps,
           files: result.files,
           model: result.usedModel,
@@ -803,6 +894,10 @@ export async function handleAgent(request, env, deps = {}) {
       } catch (error) {
         if (error?.name === 'AbortError' || request.signal?.aborted) {
           try { controller.close(); } catch {}
+          return;
+        }
+        if (error?.userKeyInvalid) {
+          sendEvent({ type: 'error', ok: false, status: 400, errorCode: 'USER_KEY_INVALID', error: USER_KEY_INVALID_ERROR_MESSAGE });
           return;
         }
         const status = getErrorStatus(error);

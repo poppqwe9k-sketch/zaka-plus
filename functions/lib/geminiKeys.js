@@ -122,7 +122,35 @@ export function extractKeysFromRawValue(raw) {
   return results;
 }
 
+// "My own Gemini key": a user can send their key in this header; it is used for that request only
+// (instead of the app's shared keys) and is never stored or logged on the server.
+export const USER_GEMINI_KEY_HEADER = 'x-user-gemini-key';
+export const USER_GEMINI_KEY_ENV_FIELD = '__ZAKA_USER_GEMINI_KEY';
+export const USER_KEY_INVALID_ERROR_MESSAGE = 'مفتاح Gemini الخاص بك غير صالح أو انتهت صلاحيته أو نفدت حصته. راجعه من الإعدادات أو احذفه لاستخدام مفاتيح التطبيق.';
+const USER_KEY_PATTERN = /^AIza[0-9A-Za-z_-]{30,}$/;
+
+export function getUserGeminiKeyFromRequest(request) {
+  const raw = request?.headers?.get?.(USER_GEMINI_KEY_HEADER) || '';
+  const key = String(raw).trim();
+  return USER_KEY_PATTERN.test(key) ? key : '';
+}
+
+/** Returns an env that uses only the user's key, or the original env when no valid key was sent. */
+export function withUserGeminiKey(request, env) {
+  const key = getUserGeminiKeyFromRequest(request);
+  if (!key) return env;
+  const base = env && typeof env === 'object' ? env : {};
+  return Object.assign(Object.create(base), { [USER_GEMINI_KEY_ENV_FIELD]: key });
+}
+
+export function isUsingUserGeminiKey(env) {
+  return Boolean(env && typeof env === 'object' && env[USER_GEMINI_KEY_ENV_FIELD]);
+}
+
 export function getGeminiApiKeys(env) {
+  if (isUsingUserGeminiKey(env)) {
+    return [env[USER_GEMINI_KEY_ENV_FIELD]];
+  }
   const hasExplicitEnv = env !== undefined && env !== null;
   const source = hasExplicitEnv && typeof env === 'object'
     ? env
@@ -483,6 +511,12 @@ export async function runWithRotatedGeminiKeys(env, taskFn, { model = '', now = 
         continue;
       }
       if (index === keysToTry.length - 1) {
+        if (isUsingUserGeminiKey(env) && (authError || isQuotaExhaustedError(error))) {
+          const userKeyErr = new Error(USER_KEY_INVALID_ERROR_MESSAGE);
+          userKeyErr.status = 400;
+          userKeyErr.userKeyInvalid = true;
+          throw userKeyErr;
+        }
         if (authInvalidCount >= keysToTry.length && !lastNonAuthError) {
           const invalidErr = new Error(WORKER_INVALID_KEYS_ERROR_MESSAGE);
           invalidErr.status = status === 401 || status === 403 ? status : 400;

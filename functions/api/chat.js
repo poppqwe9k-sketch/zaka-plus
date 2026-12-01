@@ -22,8 +22,12 @@ import {
   isQuotaExhaustedError,
   markGeminiKeyCooldown,
   rotateGeminiKeys,
-  sanitizeSecretFromErrorMessage
+  sanitizeSecretFromErrorMessage,
+  isUsingUserGeminiKey,
+  USER_KEY_INVALID_ERROR_MESSAGE,
+  withUserGeminiKey
 } from '../lib/geminiKeys.js';
+import { selfReviewAnswer } from '../lib/selfReview.js';
 import {
   analyzeMultiPlatformSearchIntent,
   buildMultiPlatformSearchDirective,
@@ -52,7 +56,7 @@ const MAX_ATTACHMENT_BYTES = 7 * 1024 * 1024;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store'
 };
@@ -684,8 +688,10 @@ function formatGeminiErrorMessage(error) {
   return sanitizeSecretFromErrorMessage(text);
 }
 
-export async function handleChat(request, env, generateFn = null) {
+export async function handleChat(request, rawEnv, generateFn = null) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+  // "My own Gemini key": when the user sent a valid key, use only that key for this request.
+  const env = withUserGeminiKey(request, rawEnv);
   if (request.method !== 'POST') return json({ error: 'يرجى استخدام POST لإرسال الرسائل.' }, 405);
 
   let body;
@@ -829,6 +835,18 @@ export async function handleChat(request, env, generateFn = null) {
       finalReply = parsedSite.project.summary;
     }
 
+    // Self-review before sending (requested by the client for complex questions).
+    let reviewInfo = null;
+    if (body?.selfReview && !websiteBuilderEnabled && !resolvedYouTubeUrl && typeof finalReply === 'string') {
+      const lastQuestion = validation.messages[validation.messages.length - 1]?.content || '';
+      const review = await selfReviewAnswer(env, {
+        question: lastQuestion,
+        answer: finalReply
+      });
+      finalReply = review.answer;
+      reviewInfo = { reviewed: !review.skipped, revised: review.revised };
+    }
+
     const actualUsedTier = usedModel === GEMINI_HYDROGEN_MODEL_ID ? SUPER_MODEL_TIER : FAST_MODEL_TIER;
     const effectiveFallback = Boolean(usedFallback || clientHydrogenLimitReached);
     const plusQuotaMeta = {
@@ -860,9 +878,20 @@ export async function handleChat(request, env, generateFn = null) {
       modelNameEn: tierConfig.labelEn,
       thinkingLevel: tierConfig.thinkingLevel,
       quotaMeta,
-      plusQuotaMeta
+      plusQuotaMeta,
+      ...(reviewInfo ? { review: reviewInfo } : {}),
+      ...(isUsingUserGeminiKey(env) ? { usedUserKey: true } : {})
     });
   } catch (error) {
+    if (isUsingUserGeminiKey(env) && (
+      error?.userKeyInvalid || error?.allKeysAuthInvalid || isAuthKeyError(error) || isQuotaExhaustedError(error)
+    )) {
+      return json({
+        ok: false,
+        errorCode: 'USER_KEY_INVALID',
+        error: USER_KEY_INVALID_ERROR_MESSAGE
+      }, 400);
+    }
     if (resolvedYouTubeUrl && error?.isVideoContentError) {
       return json({
         ok: false,

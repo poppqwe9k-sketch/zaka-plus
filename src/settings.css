@@ -58,3 +58,15 @@
   cursor: pointer;
 }
 .settings-secondary-button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.settings-text-input {
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(124, 92, 255, 0.35);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}

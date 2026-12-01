@@ -154,6 +154,30 @@ import {
   isWebGPUSupported,
   loadOfflineEngine
 } from './utils/offlineModel.js';
+import { classifyQuery } from './shared/queryRouter.js';
+import {
+  buildAnswerCacheKey,
+  clearAnswerCache,
+  getCachedAnswer,
+  isCacheableTurn,
+  setCachedAnswer
+} from './utils/answerCache.js';
+import {
+  consumeAgentCredit,
+  grantAgentCredits,
+  hasAgentCredit,
+  loadAgentCredits,
+  saveAgentCredits
+} from './utils/agentCredits.js';
+import { isRewardedAdAvailable, showRewardedAd } from './utils/rewardedAds.js';
+import {
+  buildUserKeyHeaders,
+  clearUserGeminiKey,
+  isValidGeminiKeyFormat,
+  loadUserGeminiKey,
+  maskGeminiKey,
+  saveUserGeminiKey
+} from './utils/userGeminiKey.js';
 import {
   DEFAULT_MAP_CENTER,
   GMP_QUOTA_DOCS_URL,
@@ -589,6 +613,146 @@ export default function App() {
     [currentUser?.uid]
   );
   activeScopeRef.current = activeScopeKey;
+
+  // ===== Zaka agent phase 1 =====
+  const ZAKA_TEXT = langMeta.code === 'ar' ? {
+    sectionTitle: 'وكيل زكا',
+    autoRoute: 'التوجيه الذكي',
+    autoRouteDesc: 'الأسئلة البسيطة تروح للنموذج السريع، والمعقدة للنموذج القوي (يوفر الرصيد).',
+    cache: 'تخزين الأسئلة المتكررة',
+    cacheDesc: 'السؤال المكرر يجاوب فوراً من جهازك بدون استهلاك رصيد. (أسئلة الأخبار والأسعار ما تنحفظ)',
+    clearCache: 'مسح الإجابات المحفوظة',
+    cacheCleared: 'تم مسح الإجابات المحفوظة ✓',
+    selfReview: 'المراجعة الذاتية',
+    selfReviewDesc: 'يراجع إجابات الوكيل والأسئلة المعقدة ويصحح الأخطاء قبل الإرسال (أبطأ قليلاً).',
+    agentTasksLeft: 'مهام الوكيل المتبقية اليوم',
+    watchAd: '🎬 شاهد إعلان واكسب مهمة',
+    adLoading: 'جاري تحميل الإعلان…',
+    adOnlyApp: 'الإعلانات المكافئة متاحة بتطبيق الأندرويد فقط.',
+    adFailed: 'ما اكتمل الإعلان، ما انضافت مهمة. جرّب مرة ثانية.',
+    adRewarded: 'انضافت مهمة وكيل جديدة ✓',
+    noAgentCredits: 'خلصت مهام الوكيل لليوم. تتجدد تلقائياً بعد 24 ساعة، أو شاهد إعلان واكسب مهمة، أو أضف مفتاح Gemini الخاص بك من الإعدادات.',
+    cachedBadge: '⚡ إجابة محفوظة (بدون استهلاك رصيد)',
+    ownKey: 'مفتاح Gemini الخاص بي',
+    ownKeyDesc: 'استخدم مفتاحك من Google AI Studio بدل مفاتيح التطبيق: بدون حدود رصيد. يُحفظ على جهازك فقط ولا يُخزَّن على السيرفر.',
+    ownKeyPlaceholder: 'AIza…',
+    ownKeySave: 'حفظ المفتاح',
+    ownKeyRemove: 'حذف المفتاح',
+    ownKeyInvalid: 'صيغة المفتاح غير صحيحة. لازم يبدأ بـ AIza.',
+    ownKeyActive: 'مفعّل',
+    ownKeyGet: 'احصل على مفتاح مجاني'
+  } : {
+    sectionTitle: 'Zaka agent',
+    autoRoute: 'Smart routing',
+    autoRouteDesc: 'Simple questions go to the fast model, complex ones to the strong model (saves credits).',
+    cache: 'Cache repeated questions',
+    cacheDesc: 'A repeated question is answered instantly from your device without using credits. (News and prices are never cached)',
+    clearCache: 'Clear saved answers',
+    cacheCleared: 'Saved answers cleared ✓',
+    selfReview: 'Self-review',
+    selfReviewDesc: 'Reviews agent and complex answers and fixes mistakes before sending (slightly slower).',
+    agentTasksLeft: 'Agent tasks left today',
+    watchAd: '🎬 Watch an ad to earn a task',
+    adLoading: 'Loading ad…',
+    adOnlyApp: 'Rewarded ads are only available in the Android app.',
+    adFailed: 'The ad was not completed, no task was added. Try again.',
+    adRewarded: 'A new agent task was added ✓',
+    noAgentCredits: 'You have used all agent tasks for today. They renew after 24 hours, or watch an ad to earn a task, or add your own Gemini key in Settings.',
+    cachedBadge: '⚡ Saved answer (no credits used)',
+    ownKey: 'My own Gemini key',
+    ownKeyDesc: 'Use your Google AI Studio key instead of the app keys: no credit limits. Stored only on your device, never on the server.',
+    ownKeyPlaceholder: 'AIza…',
+    ownKeySave: 'Save key',
+    ownKeyRemove: 'Remove key',
+    ownKeyInvalid: 'Invalid key format. It must start with AIza.',
+    ownKeyActive: 'Active',
+    ownKeyGet: 'Get a free key'
+  };
+
+  const readBoolPref = (key, fallback) => {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v === '1';
+    } catch {
+      return fallback;
+    }
+  };
+  const writeBoolPref = (key, value) => {
+    try {
+      localStorage.setItem(key, value ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
+  const [autoRoute, setAutoRoute] = useState(() => readBoolPref('zaka-auto-route', true));
+  const [answerCacheEnabled, setAnswerCacheEnabled] = useState(() => readBoolPref('zaka-answer-cache', true));
+  const [selfReviewEnabled, setSelfReviewEnabled] = useState(() => readBoolPref('zaka-self-review', true));
+  const [userGeminiKey, setUserGeminiKey] = useState(() => loadUserGeminiKey());
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState('');
+  const [zakaNotice, setZakaNotice] = useState('');
+  const [agentCredits, setAgentCredits] = useState(() => loadAgentCredits(''));
+  const [agentCreditsBlocked, setAgentCreditsBlocked] = useState(false);
+  const [adLoading, setAdLoading] = useState(false);
+  const agentCreditsUid = currentUser?.uid || '';
+
+  useEffect(() => {
+    setAgentCredits(loadAgentCredits(agentCreditsUid));
+  }, [agentCreditsUid]);
+
+  function toggleZakaPref(key, setter, value) {
+    setter(value);
+    writeBoolPref(key, value);
+  }
+
+  function handleSaveGeminiKey() {
+    const value = geminiKeyDraft.trim();
+    if (!isValidGeminiKeyFormat(value) || !saveUserGeminiKey(value)) {
+      setZakaNotice(ZAKA_TEXT.ownKeyInvalid);
+      return;
+    }
+    setUserGeminiKey(value);
+    setGeminiKeyDraft('');
+    setZakaNotice('');
+    setAgentCreditsBlocked(false);
+  }
+
+  function handleRemoveGeminiKey() {
+    clearUserGeminiKey();
+    setUserGeminiKey('');
+  }
+
+  async function handleClearAnswerCache() {
+    await clearAnswerCache();
+    setZakaNotice(ZAKA_TEXT.cacheCleared);
+  }
+
+  async function handleWatchRewardedAd() {
+    if (!isRewardedAdAvailable()) {
+      setZakaNotice(ZAKA_TEXT.adOnlyApp);
+      return;
+    }
+    setAdLoading(true);
+    setZakaNotice('');
+    try {
+      const rewarded = await showRewardedAd();
+      if (!rewarded) {
+        setZakaNotice(ZAKA_TEXT.adFailed);
+        return;
+      }
+      setAgentCredits((prev) => {
+        const next = grantAgentCredits(prev);
+        saveAgentCredits(next, agentCreditsUid);
+        return next;
+      });
+      setAgentCreditsBlocked(false);
+      setZakaNotice(ZAKA_TEXT.adRewarded);
+    } catch (adErr) {
+      console.error('Rewarded ad failed:', adErr);
+      setZakaNotice(ZAKA_TEXT.adFailed);
+    } finally {
+      setAdLoading(false);
+    }
+  }
 
   // Offline mode: on-device model status ('idle' | 'downloading' | 'ready' | 'unsupported' | 'error')
   const [offlineModel, setOfflineModel] = useState({ status: 'idle', progress: 0 });
@@ -1756,11 +1920,22 @@ export default function App() {
       setCredits(currentCredits);
     }
 
-    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
+    const usingOwnKey = Boolean(userGeminiKey);
+    const hydrogenExhausted = !usingOwnKey && hasExhaustedDailyHydrogenAttempts({
       usedCount: currentHydrogenUsed,
       dailyLimit: userLimit
     });
-    const useFallbackMode = activeModelTier === FAST_MODEL_TIER || hydrogenExhausted;
+    // Smart router: simple → flash-lite, complex → strong model.
+    const routeDecision = autoRoute
+      ? classifyQuery({
+          text: trimmed,
+          attachmentsCount: outgoingAttachments.length,
+          deepThinking: Boolean(settings.deepThinking),
+          specialMode: Boolean(settings.websiteBuilder || youtubeVideoUrl || settings.smartCode || settings.bugFixer)
+        })
+      : null;
+    const turnTier = routeDecision ? routeDecision.tier : activeModelTier;
+    const useFallbackMode = turnTier === FAST_MODEL_TIER || hydrogenExhausted;
 
     const userText = trimmed || '📎';
     const now = Date.now();
@@ -1963,21 +2138,63 @@ export default function App() {
       const existingWebsiteProject = isWebsiteBuilderTurn
         ? findLatestWebsiteProjectInMessages(existingMessages)
         : null;
+
+      // Cache for repeated questions (IndexedDB on this device).
+      const cacheable = answerCacheEnabled && isCacheableTurn({
+        text: trimmed,
+        attachmentsCount: outgoingAttachments.length,
+        specialMode: Boolean(isWebsiteBuilderTurn || resolvedYouTubeVideoUrl || extraSystemInstruction),
+        hasUrl: turnUrls.length > 0,
+        isMapsQuery: Boolean(mapsIntent.isMapsQuery)
+      });
+      const answerCacheKey = cacheable
+        ? await buildAnswerCacheKey({
+            question: trimmed,
+            tier: useFallbackMode ? FAST_MODEL_TIER : turnTier,
+            lang: langMeta.code,
+            systemInstruction: systemText,
+            context: existingMessages
+          }).catch(() => '')
+        : '';
+      if (answerCacheKey) {
+        const cachedRow = await getCachedAnswer(answerCacheKey);
+        if (cachedRow) {
+          const cachedMessage = {
+            id: createId('msg'),
+            role: 'assistant',
+            content: `${cachedRow.answer}\n\n_${ZAKA_TEXT.cachedBadge}_`,
+            ...(Array.isArray(cachedRow.sources) && cachedRow.sources.length > 0 ? { sources: cachedRow.sources } : {}),
+            cached: true,
+            createdAt: Date.now()
+          };
+          setChats((prev) => prev.map((chat) => {
+            if (chat.id !== targetChatId) return chat;
+            const updated = { ...chat, updatedAt: Date.now(), messages: [...chat.messages, cachedMessage] };
+            if (activeScopeRef.current === getUserChatScopeKey(ownerUid)) {
+              syncChatToCloud(ownerUid, updated);
+            }
+            return updated;
+          }));
+          return { replyText: cachedRow.answer, cached: true };
+        }
+      }
+
       const response = await fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...buildUserKeyHeaders(userGeminiKey) },
         body: JSON.stringify({
           messages: historyPayload,
           attachments: outgoingAttachments.length ? outgoingAttachments : undefined,
           systemInstruction: systemText || undefined,
           hasMapsContext: Boolean(mapsGroundingNote),
           mapsIntentType: mapsIntent.intentType || undefined,
-          selectedModel: useFallbackMode ? FAST_MODEL_TIER : activeModelTier,
+          selectedModel: useFallbackMode ? FAST_MODEL_TIER : turnTier,
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
-          plusPlusUsedCount: currentHydrogenUsed,
-          hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
+          plusPlusUsedCount: usingOwnKey ? 0 : currentHydrogenUsed,
+          hasUpgradedPlan: usingOwnKey || userLimit > DAILY_HYDROGEN_LIMIT,
           deepThinking: settings.deepThinking,
+          selfReview: Boolean(selfReviewEnabled && routeDecision?.complex && !isWebsiteBuilderTurn && !resolvedYouTubeVideoUrl),
           smartCode: Boolean(settings.smartCode),
           bugFixer: Boolean(settings.bugFixer),
           ...(isWebsiteBuilderTurn ? { websiteBuilder: true } : {}),
@@ -2016,6 +2233,9 @@ export default function App() {
           });
         }
         const serverErr = data?.error || data?.message || readableRaw;
+        if (data?.errorCode === 'USER_KEY_INVALID') {
+          throw new Error(serverErr);
+        }
         if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
           setGlobalCapacityExhausted(true);
           throw new Error(t.globalQuotaExhaustedMessage);
@@ -2028,6 +2248,14 @@ export default function App() {
         : (typeof data?.text === 'string' ? data.text.trim() : '');
       if (!replyText) {
         throw new Error(data?.error || data?.message || t.genericError);
+      }
+
+      if (answerCacheKey && !data?.websiteProject) {
+        setCachedAnswer(answerCacheKey, {
+          answer: replyText,
+          model: data?.model || '',
+          sources: sanitizeClientSources(data?.sources)
+        }).catch(() => {});
       }
 
       const usedFallback = Boolean(data?.usedFallback || data?.fallbackToPlus);
@@ -2104,7 +2332,7 @@ export default function App() {
           });
       }
 
-      const canDeductHydrogenAttempt = shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
+      const canDeductHydrogenAttempt = !usingOwnKey && shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
         responseOk: response.ok,
         ok: data?.ok,
         status: response.status,
@@ -2273,11 +2501,19 @@ export default function App() {
       setCredits(currentCredits);
     }
 
-    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
+    const usingOwnKey = Boolean(userGeminiKey);
+    const hydrogenExhausted = !usingOwnKey && hasExhaustedDailyHydrogenAttempts({
       usedCount: currentHydrogenUsed,
       dailyLimit: userLimit
     });
     const useFallbackMode = activeModelTier === FAST_MODEL_TIER || hydrogenExhausted;
+
+    // Each agent task uses 1 agent credit (not needed with the user's own Gemini key).
+    if (!usingOwnKey && !hasAgentCredit(agentCredits)) {
+      setAgentCreditsBlocked(true);
+      return { error: ZAKA_TEXT.noAgentCredits, blocked: true };
+    }
+    setAgentCreditsBlocked(false);
 
     const now = Date.now();
     const userMessage = {
@@ -2297,7 +2533,9 @@ export default function App() {
         status: 'running',
         maxSteps: AGENT_MAX_STEPS,
         steps: [],
-        files: []
+        files: [],
+        plan: [],
+        phase: 'planning'
       },
       createdAt: now + 1
     };
@@ -2349,7 +2587,7 @@ export default function App() {
 
       const response = await fetch('/api/agent', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...buildUserKeyHeaders(userGeminiKey) },
         signal: controller.signal,
         body: JSON.stringify({
           goal: trimmed,
@@ -2358,9 +2596,10 @@ export default function App() {
           selectedModel: useFallbackMode ? FAST_MODEL_TIER : activeModelTier,
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
-          plusPlusUsedCount: currentHydrogenUsed,
-          hasUpgradedPlan: userLimit > DAILY_HYDROGEN_LIMIT,
+          plusPlusUsedCount: usingOwnKey ? 0 : currentHydrogenUsed,
+          hasUpgradedPlan: usingOwnKey || userLimit > DAILY_HYDROGEN_LIMIT,
           deepThinking: settings.deepThinking,
+          selfReview: selfReviewEnabled,
           maxSteps: AGENT_MAX_STEPS
         })
       });
@@ -2375,6 +2614,9 @@ export default function App() {
           data = {};
         }
         const serverErr = data?.error || data?.message || t.genericError;
+        if (data?.errorCode === 'USER_KEY_INVALID') {
+          throw new Error(serverErr);
+        }
         if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
           setGlobalCapacityExhausted(true);
           throw new Error(t.globalQuotaExhaustedMessage);
@@ -2424,11 +2666,19 @@ export default function App() {
             agentTask: {
               ...prevTask,
               status: 'running',
+              phase: 'executing',
               steps: nextSteps,
               files: nextFiles
             }
           };
         });
+      };
+
+      const applyTaskPatch = (patch) => {
+        updateMessageInChat(targetChatId, agentMessageId, (m) => ({
+          ...m,
+          agentTask: { ...(m.agentTask || {}), ...patch }
+        }));
       };
 
       const processEventChunk = (rawBlock) => {
@@ -2443,7 +2693,16 @@ export default function App() {
           } catch {
             continue;
           }
-          if (evt.type === 'step_start') {
+          if (evt.type === 'plan_start') {
+            applyTaskPatch({ phase: 'planning' });
+          } else if (evt.type === 'plan') {
+            applyTaskPatch({ plan: Array.isArray(evt.plan) ? evt.plan.slice(0, AGENT_MAX_STEPS) : [], phase: 'executing' });
+            scrollToBottom();
+          } else if (evt.type === 'review_start') {
+            applyTaskPatch({ phase: 'reviewing' });
+          } else if (evt.type === 'review') {
+            applyTaskPatch({ review: { reviewed: Boolean(evt.reviewed), revised: Boolean(evt.revised) } });
+          } else if (evt.type === 'step_start') {
             applyStepUpdate(evt.step);
             scrollToBottom();
           } else if (evt.type === 'step_result') {
@@ -2477,6 +2736,9 @@ export default function App() {
       }
 
       if (streamErrorPayload) {
+        if (streamErrorPayload.errorCode === 'USER_KEY_INVALID') {
+          throw new Error(streamErrorPayload.error || t.genericError);
+        }
         if (isQuotaExhaustedResponse(streamErrorPayload.status || 0, streamErrorPayload, streamErrorPayload.error)) {
           setGlobalCapacityExhausted(true);
           throw new Error(t.globalQuotaExhaustedMessage);
@@ -2504,7 +2766,10 @@ export default function App() {
           agentTask: {
             goal: trimmed,
             status: 'completed',
+            phase: 'done',
             maxSteps: AGENT_MAX_STEPS,
+            plan: Array.isArray(finalPayload.plan) ? finalPayload.plan : (m.agentTask?.plan || []),
+            ...(finalPayload.review ? { review: finalPayload.review } : {}),
             steps: Array.isArray(finalPayload.steps)
               ? finalPayload.steps
               : (m.agentTask?.steps || []),
@@ -2515,6 +2780,15 @@ export default function App() {
         }),
         { syncCloud: true }
       );
+
+      // The task finished successfully: use 1 agent credit.
+      if (!usingOwnKey) {
+        setAgentCredits((prev) => {
+          const next = consumeAgentCredit(prev);
+          saveAgentCredits(next, agentCreditsUid);
+          return next;
+        });
+      }
 
       const usedFallback = Boolean(finalPayload.usedFallback);
       const primaryExhausted = Boolean(finalPayload.primaryCapacityExhausted);
@@ -2563,7 +2837,7 @@ export default function App() {
           });
       }
 
-      const canDeductHydrogenAttempt = shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
+      const canDeductHydrogenAttempt = !usingOwnKey && shouldDeductCreditForReply({ usedFallback }) && shouldDeductHydrogenAttempt({
         responseOk: true,
         ok: true,
         status: 200,
@@ -3904,6 +4178,15 @@ export default function App() {
 
         <div className="composer-area">
           <div className="composer-inner">
+          {agentCreditsBlocked && !userGeminiKey && (
+            <div className="agent-credits-notice" role="alert">
+              <span>{ZAKA_TEXT.noAgentCredits}</span>
+              <button type="button" onClick={handleWatchRewardedAd} disabled={adLoading}>
+                {adLoading ? ZAKA_TEXT.adLoading : ZAKA_TEXT.watchAd}
+              </button>
+              {zakaNotice && <small>{zakaNotice}</small>}
+            </div>
+          )}
           {error && (
             <div
               className={error === t.globalQuotaExhaustedMessage ? 'global-quota-notice' : 'chat-error'}
@@ -4445,6 +4728,111 @@ export default function App() {
                     />
                     <span className="settings-slider" />
                   </label>
+                </div>
+              </div>
+
+              <div className="settings-section">
+                <h3>{ZAKA_TEXT.sectionTitle}</h3>
+                <div className="settings-row">
+                  <div>
+                    <div className="settings-item-title">{ZAKA_TEXT.autoRoute}</div>
+                    <small>{ZAKA_TEXT.autoRouteDesc}</small>
+                  </div>
+                  <label className="settings-switch">
+                    <input
+                      type="checkbox"
+                      checked={autoRoute}
+                      onChange={(e) => toggleZakaPref('zaka-auto-route', setAutoRoute, e.target.checked)}
+                    />
+                    <span className="settings-slider" />
+                  </label>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <div className="settings-item-title">{ZAKA_TEXT.cache}</div>
+                    <small>{ZAKA_TEXT.cacheDesc}</small>
+                  </div>
+                  <label className="settings-switch">
+                    <input
+                      type="checkbox"
+                      checked={answerCacheEnabled}
+                      onChange={(e) => toggleZakaPref('zaka-answer-cache', setAnswerCacheEnabled, e.target.checked)}
+                    />
+                    <span className="settings-slider" />
+                  </label>
+                </div>
+                <div className="settings-column">
+                  <button type="button" className="settings-secondary-button" onClick={handleClearAnswerCache}>
+                    {ZAKA_TEXT.clearCache}
+                  </button>
+                </div>
+                <div className="settings-row">
+                  <div>
+                    <div className="settings-item-title">{ZAKA_TEXT.selfReview}</div>
+                    <small>{ZAKA_TEXT.selfReviewDesc}</small>
+                  </div>
+                  <label className="settings-switch">
+                    <input
+                      type="checkbox"
+                      checked={selfReviewEnabled}
+                      onChange={(e) => toggleZakaPref('zaka-self-review', setSelfReviewEnabled, e.target.checked)}
+                    />
+                    <span className="settings-slider" />
+                  </label>
+                </div>
+                <div className="settings-column">
+                  <div className="settings-item-title">
+                    {ZAKA_TEXT.agentTasksLeft}: {userGeminiKey ? '∞' : agentCredits.remaining}
+                  </div>
+                  {!userGeminiKey && (
+                    <button
+                      type="button"
+                      className="settings-secondary-button"
+                      onClick={handleWatchRewardedAd}
+                      disabled={adLoading}
+                    >
+                      {adLoading ? ZAKA_TEXT.adLoading : ZAKA_TEXT.watchAd}
+                    </button>
+                  )}
+                </div>
+                <div className="settings-column">
+                  <div className="settings-item-title">
+                    {ZAKA_TEXT.ownKey}
+                    {userGeminiKey ? ` — ${ZAKA_TEXT.ownKeyActive} (${maskGeminiKey(userGeminiKey)})` : ''}
+                  </div>
+                  <small>{ZAKA_TEXT.ownKeyDesc}</small>
+                  {userGeminiKey ? (
+                    <button type="button" className="settings-secondary-button" onClick={handleRemoveGeminiKey}>
+                      {ZAKA_TEXT.ownKeyRemove}
+                    </button>
+                  ) : (
+                    <>
+                      <input
+                        type="password"
+                        className="settings-text-input"
+                        dir="ltr"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={ZAKA_TEXT.ownKeyPlaceholder}
+                        value={geminiKeyDraft}
+                        onChange={(e) => setGeminiKeyDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="settings-secondary-button"
+                        onClick={handleSaveGeminiKey}
+                        disabled={!geminiKeyDraft.trim()}
+                      >
+                        {ZAKA_TEXT.ownKeySave}
+                      </button>
+                      <small>
+                        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
+                          {ZAKA_TEXT.ownKeyGet}
+                        </a>
+                      </small>
+                    </>
+                  )}
+                  {zakaNotice && !agentCreditsBlocked && <small>{zakaNotice}</small>}
                 </div>
               </div>
 
