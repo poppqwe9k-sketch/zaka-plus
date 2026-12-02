@@ -24,8 +24,8 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type'
 };
 
-const VIDEO_NO_KEY_MESSAGE = 'يتطلب توليد الفيديو نموذج gemini-omni-1.2-flash ومفتاح API بفوترة مدفوعة (GEMINI_API_KEY) مهيأ في إعدادات AI Studio (Settings > Secrets).';
-const VIDEO_BILLING_REQUIRED_MESSAGE = 'تعذر توليد الفيديو: نموذج gemini-omni-1.2-flash يتطلب مفتاح API بفوترة مدفوعة صالحة. يرجى التحقق من اختيار مفتاح بفوترة مفعّلة في Settings > Secrets.';
+const VIDEO_NO_KEY_MESSAGE = 'تعذر تشغيل توليد الفيديو: لا يوجد مفتاح API مهيأ لهذا المسار.';
+const VIDEO_BILLING_REQUIRED_MESSAGE = 'تعذر توليد الفيديو: خدمة توليد الفيديو (gemini-omni-1.2-flash) تتطلب مفتاح API بفوترة مدفوعة مفعّلة.';
 
 function json(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -182,7 +182,7 @@ export async function handleVideo(request, env, deps = {}) {
         interaction = await createInteractionFn(params);
       } else {
         interaction = await runWithPrioritizedVideoKeys(env, async (apiKey) => {
-          const ai = createGeminiClient(apiKey);
+          const ai = createGeminiClient(apiKey, { apiVersion: 'v1beta' });
           return ai.interactions.create(params);
         });
       }
@@ -223,7 +223,7 @@ export async function handleVideo(request, env, deps = {}) {
         resultPayload = { interaction: await getInteractionFn(interactionId), apiKey: '' };
       } else {
         resultPayload = await runWithPrioritizedVideoKeys(env, async (apiKey) => {
-          const ai = createGeminiClient(apiKey);
+          const ai = createGeminiClient(apiKey, { apiVersion: 'v1beta' });
           const interaction = await ai.interactions.get(interactionId);
           return { interaction, apiKey };
         });

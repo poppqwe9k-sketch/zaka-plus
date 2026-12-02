@@ -222,7 +222,7 @@ function sanitizeSourcesForFirestore(sources) {
 }
 
 function sanitizeMessageForFirestore(msg) {
-  if (!msg || typeof msg !== 'object' || typeof msg.id !== 'string' || typeof msg.role !== 'string') {
+  if (!msg || typeof msg !== 'object' || typeof msg.id !== 'string' || typeof msg.role !== 'string' || msg.isError) {
     return null;
   }
   const role = msg.role === 'assistant' ? 'assistant' : 'user';

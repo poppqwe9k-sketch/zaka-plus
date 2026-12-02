@@ -6,10 +6,26 @@ import {
 
 export const POLLINATIONS_IMAGE_BASE = 'https://image.pollinations.ai/prompt';
 export const MYMEMORY_TRANSLATE_URL = 'https://api.mymemory.translated.net/get';
+export const LEONARDO_GENERATIONS_URL = 'https://cloud.leonardo.ai/api/rest/v1/generations';
 export const DEFAULT_IMAGE_MODEL = 'flux';
 export const PROMPT_QUALITY_SUFFIX = ', wide angle shot, high quality, detailed';
 const IMAGE_PROMPT_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 const UNAVAILABLE_IMAGE_MODELS = new Set();
+
+export const IMAGE_STYLE_SUFFICES = {
+  auto: PROMPT_QUALITY_SUFFIX,
+  vision: ', photorealistic, ultra detailed, 8k uhd, sharp focus, studio lighting, Leonardo Vision XL style',
+  kino: ', cinematic film still, dramatic lighting, anamorphic lens, rich color grading, Leonardo Kino XL style',
+  anime: ', vibrant anime illustration, clean lineart, cel shaded, highly detailed background, Leonardo Anime XL style',
+  '3d': ', 3d octane render, volumetric lighting, smooth materials, ultra detailed',
+  art: ', masterpiece digital painting, concept art, intricate brushstrokes, rich atmosphere'
+};
+
+export const IMAGE_SIZE_PRESETS = {
+  '1:1': { width: 768, height: 768 },
+  '16:9': { width: 1024, height: 576 },
+  '9:16': { width: 576, height: 1024 }
+};
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -26,6 +42,10 @@ function json(payload, status = 200) {
   });
 }
 
+export function resolveImageDimensions(aspectRatio = '1:1') {
+  return IMAGE_SIZE_PRESETS[aspectRatio] || IMAGE_SIZE_PRESETS['1:1'];
+}
+
 export function buildPollinationsUrl(englishPrompt, {
   width = 768,
   height = 768,
@@ -39,16 +59,18 @@ export function buildPollinationsUrl(englishPrompt, {
   return `${POLLINATIONS_IMAGE_BASE}/${encodedPrompt}?width=${width}&height=${height}&model=${encodeURIComponent(model)}&nologo=${nologo ? 'true' : 'false'}&seed=${safeSeed}`;
 }
 
-function appendQualitySuffix(promptText) {
+function appendQualitySuffix(promptText, style = 'auto') {
   const normalized = String(promptText || '').replace(/[.،!]+$/u, '').trim();
   if (!normalized) return '';
-  if (normalized.toLowerCase().includes('wide angle shot')) {
+  const styleKey = typeof style === 'string' && IMAGE_STYLE_SUFFICES[style] ? style : 'auto';
+  const suffix = IMAGE_STYLE_SUFFICES[styleKey];
+  if (styleKey === 'auto' && normalized.toLowerCase().includes('wide angle shot')) {
     return normalized;
   }
-  return `${normalized}${PROMPT_QUALITY_SUFFIX}`;
+  return `${normalized}${suffix}`;
 }
 
-export async function translatePromptWithMyMemory(userPrompt, fetchImpl = fetch) {
+export async function translatePromptWithMyMemory(userPrompt, fetchImpl = fetch, style = 'auto') {
   const cleanPrompt = typeof userPrompt === 'string' ? userPrompt.trim() : '';
   if (!cleanPrompt) return '';
 
@@ -73,7 +95,7 @@ export async function translatePromptWithMyMemory(userPrompt, fetchImpl = fetch)
     }
   }
 
-  return appendQualitySuffix(translatedText);
+  return appendQualitySuffix(translatedText, style);
 }
 
 function isUnavailableImageModelError(error) {
@@ -85,7 +107,8 @@ function isUnavailableImageModelError(error) {
 
 export async function translatePromptWithGemini(userPrompt, {
   env = (typeof process !== 'undefined' && process.env ? process.env : {}),
-  generateFn = null
+  generateFn = null,
+  style = 'auto'
 } = {}) {
   const cleanPrompt = typeof userPrompt === 'string' ? userPrompt.trim() : '';
   if (!cleanPrompt) return '';
@@ -134,7 +157,7 @@ export async function translatePromptWithGemini(userPrompt, {
         return {
           promptModel: model,
           rawText: englishText,
-          englishPrompt: appendQualitySuffix(englishText)
+          englishPrompt: appendQualitySuffix(englishText, style)
         };
       }
     } catch (error) {
@@ -142,13 +165,64 @@ export async function translatePromptWithGemini(userPrompt, {
         UNAVAILABLE_IMAGE_MODELS.add(model);
         continue;
       }
-      if (isUnavailableImageModelError(error)) {
-        continue;
-      }
       continue;
     }
   }
 
+  return null;
+}
+
+async function tryLeonardoGeneration({
+  englishPrompt,
+  width,
+  height,
+  env,
+  fetchImpl = fetch
+}) {
+  const leonardoKey = typeof env?.LEONARDO_API_KEY === 'string' ? env.LEONARDO_API_KEY.trim() : '';
+  if (!leonardoKey) return null;
+
+  try {
+    const createRes = await fetchImpl(LEONARDO_GENERATIONS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${leonardoKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({
+        prompt: englishPrompt,
+        width,
+        height,
+        num_images: 1,
+        alchemy: true
+      })
+    });
+    if (!createRes.ok) return null;
+    const createData = await createRes.json().catch(() => null);
+    const generationId = createData?.sdGenerationJob?.generationId;
+    if (!generationId) return null;
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const pollRes = await fetchImpl(`${LEONARDO_GENERATIONS_URL}/${encodeURIComponent(generationId)}`, {
+        headers: {
+          Authorization: `Bearer ${leonardoKey}`,
+          Accept: 'application/json'
+        }
+      });
+      if (!pollRes.ok) continue;
+      const pollData = await pollRes.json().catch(() => null);
+      const gen = pollData?.generations_by_pk;
+      const imageUrl = gen?.generated_images?.[0]?.url;
+      if (imageUrl) {
+        return { imageUrl, provider: 'leonardo', model: 'leonardo-phoenix' };
+      }
+      if (gen?.status === 'FAILED') return null;
+    }
+  } catch {
+    return null;
+  }
   return null;
 }
 
@@ -159,7 +233,9 @@ export async function generatePollinationsImage({
   translatePrompt,
   generateFn = null,
   seed = Math.floor(Math.random() * 100000),
-  model = DEFAULT_IMAGE_MODEL
+  model = DEFAULT_IMAGE_MODEL,
+  style = 'auto',
+  aspectRatio = '1:1'
 }) {
   const cleanInput = typeof prompt === 'string' ? prompt.trim() : '';
   if (!cleanInput) {
@@ -168,28 +244,58 @@ export async function generatePollinationsImage({
     throw err;
   }
 
+  const normalizedStyle = typeof style === 'string' && IMAGE_STYLE_SUFFICES[style] ? style : 'auto';
+  const { width, height } = resolveImageDimensions(aspectRatio);
+
   let englishPrompt = '';
   let promptModel = null;
   let promptChars = 0;
   if (typeof translatePrompt === 'function') {
     englishPrompt = (await translatePrompt(cleanInput, fetchImpl)) || '';
   } else {
-    const geminiResult = await translatePromptWithGemini(cleanInput, { env, generateFn });
+    const geminiResult = await translatePromptWithGemini(cleanInput, {
+      env,
+      generateFn,
+      style: normalizedStyle
+    });
     if (geminiResult && geminiResult.englishPrompt) {
       englishPrompt = geminiResult.englishPrompt;
       promptModel = geminiResult.promptModel || null;
       promptChars = cleanInput.length + (geminiResult.rawText ? geminiResult.rawText.length : 0);
     }
     if (!englishPrompt) {
-      englishPrompt = await translatePromptWithMyMemory(cleanInput, fetchImpl);
+      englishPrompt = await translatePromptWithMyMemory(cleanInput, fetchImpl, normalizedStyle);
     }
   }
 
-  englishPrompt = (englishPrompt || appendQualitySuffix(cleanInput)).trim();
+  englishPrompt = (englishPrompt || appendQualitySuffix(cleanInput, normalizedStyle)).trim();
   const safeSeed = Number.isFinite(Number(seed)) ? Math.floor(Number(seed)) : Math.floor(Math.random() * 100000);
+
+  const leonardoResult = await tryLeonardoGeneration({
+    englishPrompt,
+    width,
+    height,
+    env,
+    fetchImpl
+  });
+
+  if (leonardoResult?.imageUrl) {
+    return {
+      imageUrl: leonardoResult.imageUrl,
+      englishPrompt,
+      seed: safeSeed,
+      model: leonardoResult.model,
+      provider: 'leonardo',
+      style: normalizedStyle,
+      width,
+      height,
+      ...(promptModel ? { promptModel, promptChars } : {})
+    };
+  }
+
   const imageUrl = buildPollinationsUrl(englishPrompt, {
-    width: 768,
-    height: 768,
+    width,
+    height,
     model,
     nologo: true,
     seed: safeSeed
@@ -200,6 +306,10 @@ export async function generatePollinationsImage({
     englishPrompt,
     seed: safeSeed,
     model,
+    provider: 'pollinations',
+    style: normalizedStyle,
+    width,
+    height,
     ...(promptModel ? { promptModel, promptChars } : {})
   };
 }
@@ -231,6 +341,10 @@ export async function onRequestPost({
     return json({ error: 'يرجى كتابة وصف مناسب للصورة.' }, 400);
   }
 
+  const style = typeof body?.style === 'string' ? body.style.trim() : 'auto';
+  const aspectRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim() : '1:1';
+  const requestSeed = seed ?? (Number.isFinite(Number(body?.seed)) ? Number(body.seed) : undefined);
+
   try {
     const result = await generatePollinationsImage({
       prompt,
@@ -238,7 +352,9 @@ export async function onRequestPost({
       fetchImpl,
       translatePrompt,
       generateFn,
-      seed
+      seed: requestSeed,
+      style,
+      aspectRatio
     });
     return json(result, 200);
   } catch (error) {

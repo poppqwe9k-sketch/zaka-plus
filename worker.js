@@ -35,7 +35,10 @@ export default {
       return onMapsConfigGet({ request, env });
     }
     if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
-      const response = await env.ASSETS.fetch(request);
+      const assetRequest = (url.pathname === '/privacy' || url.pathname === '/privacy-policy')
+        ? new Request(new URL('/privacy.html', url.origin), request)
+        : request;
+      const response = await env.ASSETS.fetch(assetRequest);
       const contentType = response.headers.get('content-type') || '';
       if (
         contentType.includes('text/html')

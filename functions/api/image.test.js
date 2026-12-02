@@ -135,3 +135,31 @@ test('POST /api/image rotates across GEMINI_KEY_1..GEMINI_KEY_13 for prompt tran
   assert.equal(res2.status, 200);
   assert.equal(secondCallKey, 'img-key-3');
 });
+
+test('POST /api/image supports Leonardo style presets and 16:9 dimensions', async () => {
+  const req = new Request('http://localhost:3000/api/image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt: 'Futuristic desert oasis',
+      style: 'kino',
+      aspectRatio: '16:9',
+      seed: 8080
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {}
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.style, 'kino');
+  assert.equal(body.width, 1024);
+  assert.equal(body.height, 576);
+  assert.equal(body.seed, 8080);
+  assert.ok(body.englishPrompt.includes('Leonardo Kino XL style'));
+  assert.ok(body.imageUrl.includes('width=1024&height=576&model=flux&nologo=true&seed=8080'));
+});
+

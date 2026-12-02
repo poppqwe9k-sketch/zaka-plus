@@ -50,6 +50,14 @@ import AgentTimelineCard from './components/AgentTimelineCard.jsx';
 import VideoGenerationCard from './components/VideoGenerationCard.jsx';
 import VoiceCallModal from './components/VoiceCallModal.jsx';
 import VoiceWaveCanvas from './components/VoiceWaveCanvas.jsx';
+import ConnectorsSettingsView from './components/ConnectorsSettingsView.jsx';
+import { ConnectorEntryVectorIcon } from './components/ConnectorBrandLogo.jsx';
+import {
+  loadConnectedConnectorIds,
+  resolveConnectorsCopy,
+  saveConnectedConnectorIds,
+  toggleConnectorId
+} from './shared/connectorsCatalog.js';
 import {
   LANGUAGES,
   getLanguageMeta,
@@ -70,6 +78,8 @@ import {
 } from './utils/chatStorage.js';
 import { buildChatHistoryPayload } from './utils/chatHistory.js';
 import {
+  IMAGE_SIZE_OPTIONS,
+  IMAGE_STYLE_OPTIONS,
   buildPollinationsImageUrl,
   generateImageViaApi,
   isImageGenerationRequest
@@ -81,6 +91,11 @@ import {
   mergeDictatedText,
   resolveSpeechLocale
 } from './utils/speechDictation.js';
+import {
+  computeToolsRailScrollStep,
+  measureToolsRailOverflow,
+  selectComposerToolState
+} from './utils/toolsRail.js';
 import {
   PLUS_QUOTA_PER_KEY,
   PLUS_QUOTA_STORAGE_KEY,
@@ -145,13 +160,6 @@ import {
 import { buildSharePayload, shareOrCopyApp } from './utils/shareApp.js';
 import { buildVoiceSystemInstruction } from './utils/voiceCall.js';
 import { classifyQuery } from './shared/queryRouter.js';
-import {
-  buildAnswerCacheKey,
-  clearAnswerCache,
-  getCachedAnswer,
-  isCacheableTurn,
-  setCachedAnswer
-} from './utils/answerCache.js';
 import {
   DEFAULT_MAP_CENTER,
   GMP_QUOTA_DOCS_URL,
@@ -418,6 +426,22 @@ function AgentModeIcon() {
   );
 }
 
+function RailChevronLeftIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M15 6l-6 6 6 6" />
+    </svg>
+  );
+}
+
+function RailChevronRightIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  );
+}
+
 function VideoModeIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -478,7 +502,12 @@ export default function App() {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState('main');
+  const [connectorQuery, setConnectorQuery] = useState('');
+  const [connectedConnectorIds, setConnectedConnectorIds] = useState(() => loadConnectedConnectorIds());
   const [imageMode, setImageMode] = useState(false);
+  const [imageStyle, setImageStyle] = useState('auto');
+  const [imageAspectRatio, setImageAspectRatio] = useState('1:1');
   const [videoMode, setVideoMode] = useState(false);
   const [videoAspectRatio, setVideoAspectRatio] = useState(DEFAULT_VIDEO_ASPECT_RATIO);
   const [videoDuration, setVideoDuration] = useState(DEFAULT_VIDEO_DURATION);
@@ -536,6 +565,12 @@ export default function App() {
   const pdfInputRef = useRef(null);
   const composerRef = useRef(null);
   const messageInputRef = useRef(null);
+  const toolsStripRef = useRef(null);
+  const [toolsRailOverflow, setToolsRailOverflow] = useState({
+    isScrollable: false,
+    hasMoreLeft: false,
+    hasMoreRight: false
+  });
   const renameInputRef = useRef(null);
   const recognitionRef = useRef(null);
   const voiceBaseTextRef = useRef('');
@@ -593,24 +628,24 @@ export default function App() {
     sectionTitle: 'وكيل زكا',
     autoRoute: 'التوجيه الذكي',
     autoRouteDesc: 'الأسئلة البسيطة تروح للنموذج السريع، والمعقدة للنموذج القوي (يوفر الرصيد).',
-    cache: 'تخزين الأسئلة المتكررة',
-    cacheDesc: 'السؤال المكرر يجاوب فوراً من جهازك بدون استهلاك رصيد. (أسئلة الأخبار والأسعار ما تنحفظ)',
-    clearCache: 'مسح الإجابات المحفوظة',
-    cacheCleared: 'تم مسح الإجابات المحفوظة ✓',
     selfReview: 'المراجعة الذاتية',
     selfReviewDesc: 'يراجع إجابات الوكيل والأسئلة المعقدة ويصحح الأخطاء قبل الإرسال (أبطأ قليلاً).',
-    cachedBadge: '⚡ إجابة محفوظة (بدون استهلاك رصيد)'
+    retryButton: 'إعادة المحاولة',
+    regenerateImage: 'إعادة توليد',
+    generateImageBtn: 'توليد الصورة',
+    imageStyleLabel: 'النمط',
+    imageRatioLabel: 'المقاس'
   } : {
     sectionTitle: 'Zaka agent',
     autoRoute: 'Smart routing',
     autoRouteDesc: 'Simple questions go to the fast model, complex ones to the strong model (saves credits).',
-    cache: 'Cache repeated questions',
-    cacheDesc: 'A repeated question is answered instantly from your device without using credits. (News and prices are never cached)',
-    clearCache: 'Clear saved answers',
-    cacheCleared: 'Saved answers cleared ✓',
     selfReview: 'Self-review',
     selfReviewDesc: 'Reviews agent and complex answers and fixes mistakes before sending (slightly slower).',
-    cachedBadge: '⚡ Saved answer (no credits used)'
+    retryButton: 'Retry',
+    regenerateImage: 'Regenerate',
+    generateImageBtn: 'Generate image',
+    imageStyleLabel: 'Style',
+    imageRatioLabel: 'Size'
   };
 
   const readBoolPref = (key, fallback) => {
@@ -629,18 +664,11 @@ export default function App() {
     }
   };
   const [autoRoute, setAutoRoute] = useState(() => readBoolPref('zaka-auto-route', true));
-  const [answerCacheEnabled, setAnswerCacheEnabled] = useState(() => readBoolPref('zaka-answer-cache', true));
   const [selfReviewEnabled, setSelfReviewEnabled] = useState(() => readBoolPref('zaka-self-review', true));
-  const [zakaNotice, setZakaNotice] = useState('');
 
   function toggleZakaPref(key, setter, value) {
     setter(value);
     writeBoolPref(key, value);
-  }
-
-  async function handleClearAnswerCache() {
-    await clearAnswerCache();
-    setZakaNotice(ZAKA_TEXT.cacheCleared);
   }
 
   useEffect(() => {
@@ -657,6 +685,97 @@ export default function App() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  const updateToolsRailOverflow = useCallback(() => {
+    const el = toolsStripRef.current;
+    if (!el || !el.firstElementChild || !el.lastElementChild) return;
+    const containerRect = el.getBoundingClientRect();
+    const firstRect = el.firstElementChild.getBoundingClientRect();
+    const lastRect = el.lastElementChild.getBoundingClientRect();
+    const next = measureToolsRailOverflow({
+      containerLeft: containerRect.left,
+      containerRight: containerRect.right,
+      firstRectLeft: firstRect.left,
+      firstRectRight: firstRect.right,
+      lastRectLeft: lastRect.left,
+      lastRectRight: lastRect.right,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth
+    });
+    setToolsRailOverflow((prev) => (
+      prev.isScrollable === next.isScrollable
+      && prev.hasMoreLeft === next.hasMoreLeft
+      && prev.hasMoreRight === next.hasMoreRight
+        ? prev
+        : next
+    ));
+  }, []);
+
+  useEffect(() => {
+    const el = toolsStripRef.current;
+    if (!el) return undefined;
+    updateToolsRailOverflow();
+    const rafId = window.requestAnimationFrame(updateToolsRailOverflow);
+    const handleScroll = () => updateToolsRailOverflow();
+    const handleResize = () => updateToolsRailOverflow();
+    el.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleResize);
+    let observer = null;
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver(updateToolsRailOverflow);
+      observer.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      el.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleResize);
+      observer?.disconnect();
+    };
+  }, [updateToolsRailOverflow, langMeta.dir, settings.lang]);
+
+  function handleScrollToolsRail(direction) {
+    const el = toolsStripRef.current;
+    if (!el) return;
+    el.scrollBy({
+      left: computeToolsRailScrollStep(el.clientWidth, direction),
+      behavior: 'smooth'
+    });
+  }
+
+  function handleToolsRailWheel(event) {
+    const el = toolsStripRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+      el.scrollLeft += event.deltaY;
+    }
+  }
+
+  function handleSelectComposerTool(toolKey, buttonEl = null) {
+    const nextState = selectComposerToolState({
+      deepThinking: settings.deepThinking,
+      imageMode,
+      smartCode: settings.smartCode,
+      bugFixer: settings.bugFixer,
+      websiteBuilder: settings.websiteBuilder,
+      agentMode: settings.agentMode,
+      videoMode
+    }, toolKey);
+
+    setImageMode(nextState.imageMode);
+    setVideoMode(nextState.videoMode);
+    setSettings((prev) => normalizeSettings({
+      ...prev,
+      deepThinking: nextState.deepThinking,
+      smartCode: nextState.smartCode,
+      bugFixer: nextState.bugFixer,
+      websiteBuilder: nextState.websiteBuilder,
+      agentMode: nextState.agentMode
+    }));
+
+    if (buttonEl && typeof buttonEl.scrollIntoView === 'function') {
+      buttonEl.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }
 
   useEffect(() => {
     const handleMapsQuotaExceeded = () => setMapsQuotaExceeded(true);
@@ -1665,13 +1784,87 @@ export default function App() {
     }
   }
 
+  async function handleRegenerateImage(chatId, msg) {
+    if (!chatId || !msg?.prompt || isSending) return;
+    const nextSeed = Math.floor(Math.random() * 100000);
+    updateMessageInChat(chatId, msg.id, (m) => ({
+      ...m,
+      imageLoading: true,
+      imageError: false,
+      imageErrorMessage: ''
+    }));
+    try {
+      const result = await generateImageViaApi(msg.prompt, {
+        style: msg.imageStyle || 'auto',
+        aspectRatio: msg.imageAspectRatio || '1:1',
+        seed: nextSeed
+      });
+      updateMessageInChat(
+        chatId,
+        msg.id,
+        (m) => ({
+          ...m,
+          englishPrompt: result.englishPrompt,
+          imageUrl: result.imageUrl,
+          imageSeed: result.seed,
+          imageModel: result.model || 'flux',
+          imageError: false,
+          imageErrorMessage: ''
+        }),
+        { syncCloud: true }
+      );
+      scrollToBottom();
+    } catch (err) {
+      const msgText = err instanceof Error && err.message ? err.message : t.imageLoadError;
+      updateMessageInChat(
+        chatId,
+        msg.id,
+        (m) => ({
+          ...m,
+          imageLoading: false,
+          imageError: true,
+          imageErrorMessage: msgText
+        }),
+        { syncCloud: true }
+      );
+    }
+  }
+
+  async function handleRetryChatError(chatId, errorMsg) {
+    if (!chatId || !errorMsg?.retryPayload || isSending) return;
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      setIsOnline(false);
+      setError(t.offlineSendError);
+      return;
+    }
+    if (!currentUser) {
+      openAuthDialog('login', t.authRequiredToSend);
+      return;
+    }
+    setError('');
+    setChats((prev) =>
+      prev.map((chat) =>
+        chat.id === chatId
+          ? { ...chat, messages: chat.messages.filter((m) => m.id !== errorMsg.id) }
+          : chat
+      )
+    );
+    await executeChatTurn({
+      ...errorMsg.retryPayload,
+      skipAppendUserMessage: true,
+      existingChatIdOverride: chatId
+    });
+  }
+
   async function executeChatTurn({
     promptText,
     outgoingAttachments = [],
     messageAttachments = [],
     extraSystemInstruction = '',
     youtubeVideoUrl = '',
-    youtubeSummaryMode: requestedYoutubeSummaryMode = ''
+    youtubeSummaryMode: requestedYoutubeSummaryMode = '',
+    skipAppendUserMessage = false,
+    existingChatIdOverride = null
   }) {
     if (userIsBannedRef.current) {
       return { error: t.bannedScreenTitle };
@@ -1745,49 +1938,53 @@ export default function App() {
     };
 
     const ownerUid = currentUser.uid;
-    let targetChatId = activeChatIdRef.current;
+    let targetChatId = existingChatIdOverride || activeChatIdRef.current;
     const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
-    let existingMessages = currentChatObj?.messages || [];
+    let existingMessages = (currentChatObj?.messages || []).filter((m) => !m.isError);
     let chatAfterUserMsg = null;
 
-    if (!targetChatId || !currentChatObj) {
-      targetChatId = createId('chat');
-      activeChatIdRef.current = targetChatId;
-      const title = userText.slice(0, 48) || t.defaultChatTitle;
-      const newChat = {
-        id: targetChatId,
-        title,
-        createdAt: now,
-        updatedAt: now,
-        messages: [userMessage]
-      };
-      chatAfterUserMsg = newChat;
-      setChats((prev) => [newChat, ...prev]);
-      setActiveChatId(targetChatId);
-      existingMessages = [];
-    } else {
-      chatAfterUserMsg = {
-        ...currentChatObj,
-        updatedAt: now,
-        title: currentChatObj.messages.length === 0 ? userText.slice(0, 48) : currentChatObj.title,
-        messages: [...currentChatObj.messages, userMessage]
-      };
-      setChats((prev) =>
-        prev.map((chat) =>
-          chat.id === targetChatId
-            ? {
-                ...chat,
-                updatedAt: now,
-                title: chat.messages.length === 0 ? userText.slice(0, 48) : chat.title,
-                messages: [...chat.messages, userMessage]
-              }
-            : chat
-        )
-      );
-    }
+    if (!skipAppendUserMessage) {
+      if (!targetChatId || !currentChatObj) {
+        targetChatId = createId('chat');
+        activeChatIdRef.current = targetChatId;
+        const title = userText.slice(0, 48) || t.defaultChatTitle;
+        const newChat = {
+          id: targetChatId,
+          title,
+          createdAt: now,
+          updatedAt: now,
+          messages: [userMessage]
+        };
+        chatAfterUserMsg = newChat;
+        setChats((prev) => [newChat, ...prev]);
+        setActiveChatId(targetChatId);
+        existingMessages = [];
+      } else {
+        chatAfterUserMsg = {
+          ...currentChatObj,
+          updatedAt: now,
+          title: currentChatObj.messages.length === 0 ? userText.slice(0, 48) : currentChatObj.title,
+          messages: [...currentChatObj.messages.filter((m) => !m.isError), userMessage]
+        };
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? {
+                  ...chat,
+                  updatedAt: now,
+                  title: chat.messages.length === 0 ? userText.slice(0, 48) : chat.title,
+                  messages: [...chat.messages.filter((m) => !m.isError), userMessage]
+                }
+              : chat
+          )
+        );
+      }
 
-    if (chatAfterUserMsg) {
-      syncChatToCloud(ownerUid, chatAfterUserMsg);
+      if (chatAfterUserMsg) {
+        syncChatToCloud(ownerUid, chatAfterUserMsg);
+      }
+    } else if (existingMessages.length > 0 && existingMessages[existingMessages.length - 1]?.role === 'user') {
+      existingMessages = existingMessages.slice(0, -1);
     }
 
     setIsSending(true);
@@ -1936,46 +2133,6 @@ export default function App() {
         ? findLatestWebsiteProjectInMessages(existingMessages)
         : null;
 
-      // Cache for repeated questions (IndexedDB on this device).
-      const cacheable = answerCacheEnabled && isCacheableTurn({
-        text: trimmed,
-        attachmentsCount: outgoingAttachments.length,
-        specialMode: Boolean(isWebsiteBuilderTurn || resolvedYouTubeVideoUrl || extraSystemInstruction),
-        hasUrl: turnUrls.length > 0,
-        isMapsQuery: Boolean(mapsIntent.isMapsQuery)
-      });
-      const answerCacheKey = cacheable
-        ? await buildAnswerCacheKey({
-            question: trimmed,
-            tier: useFallbackMode ? FAST_MODEL_TIER : turnTier,
-            lang: langMeta.code,
-            systemInstruction: systemText,
-            context: existingMessages
-          }).catch(() => '')
-        : '';
-      if (answerCacheKey) {
-        const cachedRow = await getCachedAnswer(answerCacheKey);
-        if (cachedRow) {
-          const cachedMessage = {
-            id: createId('msg'),
-            role: 'assistant',
-            content: `${cachedRow.answer}\n\n_${ZAKA_TEXT.cachedBadge}_`,
-            ...(Array.isArray(cachedRow.sources) && cachedRow.sources.length > 0 ? { sources: cachedRow.sources } : {}),
-            cached: true,
-            createdAt: Date.now()
-          };
-          setChats((prev) => prev.map((chat) => {
-            if (chat.id !== targetChatId) return chat;
-            const updated = { ...chat, updatedAt: Date.now(), messages: [...chat.messages, cachedMessage] };
-            if (activeScopeRef.current === getUserChatScopeKey(ownerUid)) {
-              syncChatToCloud(ownerUid, updated);
-            }
-            return updated;
-          }));
-          return { replyText: cachedRow.answer, cached: true };
-        }
-      }
-
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2042,14 +2199,6 @@ export default function App() {
         : (typeof data?.text === 'string' ? data.text.trim() : '');
       if (!replyText) {
         throw new Error(data?.error || data?.message || t.genericError);
-      }
-
-      if (answerCacheKey && !data?.websiteProject) {
-        setCachedAnswer(answerCacheKey, {
-          answer: replyText,
-          model: data?.model || '',
-          sources: sanitizeClientSources(data?.sources)
-        }).catch(() => {});
       }
 
       const usedFallback = Boolean(data?.usedFallback || data?.fallbackToPlus);
@@ -2216,14 +2365,38 @@ export default function App() {
 
       return { replyText };
     } catch (err) {
-      const msg = err instanceof Error && err.message ? err.message : t.genericError;
-      if (isQuotaExhaustedResponse(0, null, msg)) {
+      const rawMsg = err instanceof Error && err.message ? err.message : t.genericError;
+      const quotaExhausted = isQuotaExhaustedResponse(0, null, rawMsg);
+      const displayMsg = quotaExhausted ? t.globalQuotaExhaustedMessage : rawMsg;
+      if (quotaExhausted) {
         setGlobalCapacityExhausted(true);
-        setError(t.globalQuotaExhaustedMessage);
-        return { error: t.globalQuotaExhaustedMessage };
       }
-      setError(msg);
-      return { error: msg };
+      setError(displayMsg);
+      if (targetChatId) {
+        const errorBubble = {
+          id: createId('msg'),
+          role: 'assistant',
+          content: displayMsg,
+          isError: true,
+          retryPayload: {
+            promptText: trimmed,
+            outgoingAttachments,
+            messageAttachments,
+            extraSystemInstruction,
+            youtubeVideoUrl,
+            youtubeSummaryMode: requestedYoutubeSummaryMode
+          },
+          createdAt: Date.now()
+        };
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? { ...chat, messages: [...chat.messages.filter((m) => !m.isError), errorBubble] }
+              : chat
+          )
+        );
+      }
+      return { error: displayMsg };
     } finally {
       setIsSending(false);
     }
@@ -3171,6 +3344,8 @@ export default function App() {
       }
 
       const imageMessageId = createId('msg');
+      const activeStyle = imageMode ? imageStyle : 'auto';
+      const activeAspectRatio = imageMode ? imageAspectRatio : '1:1';
       const pendingMessage = {
         id: imageMessageId,
         role: 'assistant',
@@ -3180,6 +3355,8 @@ export default function App() {
         englishPrompt: '',
         imageUrl: '',
         imageModel: 'flux',
+        imageStyle: activeStyle,
+        imageAspectRatio: activeAspectRatio,
         imageSeed: null,
         imageLoading: true,
         imageError: false,
@@ -3196,7 +3373,10 @@ export default function App() {
       );
 
       try {
-        const result = await generateImageViaApi(trimmed);
+        const result = await generateImageViaApi(trimmed, {
+          style: activeStyle,
+          aspectRatio: activeAspectRatio
+        });
         updateMessageInChat(
           targetChatId,
           imageMessageId,
@@ -3729,12 +3909,12 @@ export default function App() {
           <span className="nebula-orb nebula-orb-pink" />
         </div>
 
-        {(voiceCallOpen || messages.length === 0) && (
+        {voiceCallOpen && (
           <VoiceWaveCanvas
             active={voiceCallOpen}
             callPhase={voiceCallPhase}
             darkMode={settings.darkMode}
-            logoRef={voiceCallOpen ? callLogoRef : welcomeEmblemRef}
+            logoRef={callLogoRef}
           />
         )}
 
@@ -3834,14 +4014,25 @@ export default function App() {
                           />
                         ) : null}
                         {msg.imageUrl && !msg.imageLoading && !msg.imageError && (
-                          <button
-                            type="button"
-                            className="image-download-button"
-                            onClick={() => handleDownloadImage(msg.imageUrl)}
-                          >
-                            <DownloadIcon />
-                            <span>{t.downloadImage}</span>
-                          </button>
+                          <div className="image-card-actions">
+                            <button
+                              type="button"
+                              className="image-download-button image-download-primary"
+                              data-testid="image-download-button"
+                              onClick={() => handleDownloadImage(msg.imageUrl)}
+                            >
+                              <DownloadIcon />
+                              <span>{t.downloadImage}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="image-download-button"
+                              data-testid="image-regenerate-button"
+                              onClick={() => handleRegenerateImage(activeChat.id, msg)}
+                            >
+                              <span>{ZAKA_TEXT.regenerateImage}</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     ) : (
@@ -3864,11 +4055,28 @@ export default function App() {
                           />
                         )}
                         {Boolean(msg.content?.trim()) && (
-                          <MessageContent
-                            content={msg.content}
-                            copyLabel={t.copyCode}
-                            copiedLabel={t.codeCopied}
-                          />
+                          msg.isError ? (
+                            <div className="message-inline-error" data-testid="message-inline-error" role="alert">
+                              <p className="message-inline-error-text">{msg.content}</p>
+                              {msg.retryPayload && (
+                                <button
+                                  type="button"
+                                  className="message-retry-button"
+                                  data-testid="message-retry-button"
+                                  disabled={isSending}
+                                  onClick={() => handleRetryChatError(activeChat.id, msg)}
+                                >
+                                  {ZAKA_TEXT.retryButton}
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <MessageContent
+                              content={msg.content}
+                              copyLabel={t.copyCode}
+                              copiedLabel={t.codeCopied}
+                            />
+                          )
                         )}
                         {msg.role === 'assistant' && msg.websiteProject?.files?.length > 0 && (
                           <WebsiteBuilderCard
@@ -3915,7 +4123,7 @@ export default function App() {
                             </div>
                           );
                         })()}
-                        {msg.role === 'assistant' && Boolean(msg.content?.trim()) && (
+                        {msg.role === 'assistant' && !msg.isError && Boolean(msg.content?.trim()) && (
                           <MessageAudioPlayer
                             messageId={msg.id}
                             text={msg.content}
@@ -3993,7 +4201,6 @@ export default function App() {
                 <ModelsIcon />
                 <span className="model-dropdown-caption">{t.modelsButtonLabel}:</span>
                 <strong className="model-dropdown-value">{t[activeModelOption.nameKey]}</strong>
-                <span className="model-dropdown-code" dir="ltr">({t[activeModelOption.subtitleKey]})</span>
                 <span className="model-dropdown-chevron" aria-hidden="true">
                   <ChevronDownIcon />
                 </span>
@@ -4034,7 +4241,6 @@ export default function App() {
                         <div className="model-option-header">
                           <div className="model-option-titles">
                             <strong>{t[opt.nameKey]}</strong>
-                            <span className="model-option-subtitle" dir="ltr">({t[opt.subtitleKey]})</span>
                           </div>
                           {isSelected && (
                             <span className="model-option-check" aria-hidden="true">
@@ -4104,6 +4310,50 @@ export default function App() {
                     </button>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {imageMode && (
+            <div className="image-options-bar" data-testid="image-options-bar">
+              <div className="video-controls-row">
+                <div className="video-control-group" role="group" aria-label={ZAKA_TEXT.imageStyleLabel}>
+                  <span className="video-control-label">{ZAKA_TEXT.imageStyleLabel}:</span>
+                  {IMAGE_STYLE_OPTIONS.map((opt) => {
+                    const active = imageStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`image-style-${opt.id}`}
+                        className={`video-option-chip ${active ? 'video-option-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setImageStyle(opt.id)}
+                      >
+                        {langMeta.code === 'ar' ? opt.labelAr : opt.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="video-control-group" role="group" aria-label={ZAKA_TEXT.imageRatioLabel}>
+                  <span className="video-control-label">{ZAKA_TEXT.imageRatioLabel}:</span>
+                  {IMAGE_SIZE_OPTIONS.map((opt) => {
+                    const active = imageAspectRatio === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`image-ratio-${opt.id.replace(':', '-')}`}
+                        className={`video-option-chip ${active ? 'video-option-active' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => setImageAspectRatio(opt.id)}
+                      >
+                        {langMeta.code === 'ar' ? opt.labelAr : opt.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -4259,174 +4509,135 @@ export default function App() {
 
             <button
               type="submit"
-              className="send-button"
-              disabled={isSending || (!input.trim() && attachments.length === 0)}
-              aria-label={t.send}
+              data-testid={imageMode ? 'generate-image-submit' : 'send-message-submit'}
+              className={`send-button ${imageMode ? 'send-button-generate' : ''}`}
+              disabled={isSending || (imageMode ? !input.trim() : (!input.trim() && attachments.length === 0))}
+              aria-label={imageMode ? ZAKA_TEXT.generateImageBtn : t.send}
             >
-              <SendIcon />
+              {imageMode ? (
+                <>
+                  <ImageCreateIcon />
+                  <span>{ZAKA_TEXT.generateImageBtn}</span>
+                </>
+              ) : (
+                <SendIcon />
+              )}
             </button>
           </form>
 
-          <div className="composer-tools-bottom" data-testid="composer-tools-bottom">
-            <button
-              type="button"
-              data-testid="deep-thinking-button"
-              className={`deep-thinking-button ${settings.deepThinking ? 'deep-thinking-active' : ''}`}
-              aria-pressed={settings.deepThinking}
-              onClick={() => updateSetting('deepThinking', !settings.deepThinking)}
-            >
-              <DeepThinkIcon />
-              <span>{t.deepThinking}</span>
-            </button>
+          <div
+            className={`composer-tools-rail ${toolsRailOverflow.isScrollable ? 'tools-rail-scrollable' : ''}`}
+            data-testid="composer-tools-rail"
+            data-more-left={toolsRailOverflow.hasMoreLeft ? 'true' : 'false'}
+            data-more-right={toolsRailOverflow.hasMoreRight ? 'true' : 'false'}
+          >
+            {toolsRailOverflow.hasMoreRight && (
+              <button
+                type="button"
+                className="tools-scroll-btn tools-scroll-right"
+                data-testid="tools-scroll-right"
+                aria-label={langMeta.code === 'ar' ? 'تمرير الأدوات لليمين' : 'Scroll tools right'}
+                onClick={() => handleScrollToolsRail('right')}
+              >
+                <RailChevronRightIcon />
+              </button>
+            )}
 
-            <button
-              type="button"
-              data-testid="image-mode-button"
-              className={`deep-thinking-button image-mode-button ${imageMode ? 'deep-thinking-active' : ''}`}
-              aria-pressed={imageMode}
-              onClick={() => {
-                const next = !imageMode;
-                setImageMode(next);
-                if (next && settings.smartCode) {
-                  updateSetting('smartCode', false);
-                }
-                if (next && videoMode) {
-                  setVideoMode(false);
-                }
-                if (next && settings.bugFixer) {
-                  updateSetting('bugFixer', false);
-                }
-                if (next && settings.websiteBuilder) {
-                  updateSetting('websiteBuilder', false);
-                }
-                if (next && settings.agentMode) {
-                  updateSetting('agentMode', false);
-                }
-              }}
+            <div
+              ref={toolsStripRef}
+              className="composer-tools-bottom"
+              data-testid="composer-tools-bottom"
+              onWheel={handleToolsRailWheel}
             >
-              <ImageCreateIcon />
-              <span>{t.imageMode}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="deep-thinking-button"
+                className={`deep-thinking-button ${settings.deepThinking ? 'deep-thinking-active' : ''}`}
+                aria-pressed={settings.deepThinking}
+                onClick={(e) => handleSelectComposerTool('deepThinking', e.currentTarget)}
+              >
+                <DeepThinkIcon />
+                <span>{t.deepThinking}</span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="smart-code-button"
-              className={`deep-thinking-button smart-code-button ${settings.smartCode ? 'deep-thinking-active' : ''}`}
-              aria-pressed={Boolean(settings.smartCode)}
-              onClick={() => {
-                const next = !settings.smartCode;
-                updateSetting('smartCode', next);
-                if (next && imageMode) {
-                  setImageMode(false);
-                }
-                if (next && videoMode) {
-                  setVideoMode(false);
-                }
-                if (next && settings.websiteBuilder) {
-                  updateSetting('websiteBuilder', false);
-                }
-                if (next && settings.agentMode) {
-                  updateSetting('agentMode', false);
-                }
-              }}
-            >
-              <SmartCodeIcon />
-              <span>{t.smartCode}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="image-mode-button"
+                className={`deep-thinking-button image-mode-button ${imageMode ? 'deep-thinking-active' : ''}`}
+                aria-pressed={imageMode}
+                onClick={(e) => handleSelectComposerTool('imageMode', e.currentTarget)}
+              >
+                <ImageCreateIcon />
+                <span>{t.imageMode}</span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="bug-fixer-button"
-              className={`bug-fixer-button ${settings.bugFixer ? 'bug-fixer-active' : ''}`}
-              aria-pressed={Boolean(settings.bugFixer)}
-              onClick={() => {
-                const next = !settings.bugFixer;
-                updateSetting('bugFixer', next);
-                if (next && imageMode) {
-                  setImageMode(false);
-                }
-                if (next && videoMode) {
-                  setVideoMode(false);
-                }
-                if (next && settings.websiteBuilder) {
-                  updateSetting('websiteBuilder', false);
-                }
-                if (next && settings.agentMode) {
-                  updateSetting('agentMode', false);
-                }
-              }}
-            >
-              <BugFixerIcon />
-              <span>{t.bugFixer}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="smart-code-button"
+                className={`deep-thinking-button smart-code-button ${settings.smartCode ? 'deep-thinking-active' : ''}`}
+                aria-pressed={Boolean(settings.smartCode)}
+                onClick={(e) => handleSelectComposerTool('smartCode', e.currentTarget)}
+              >
+                <SmartCodeIcon />
+                <span>{t.smartCode}</span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="website-builder-button"
-              className={`bug-fixer-button website-builder-button ${settings.websiteBuilder ? 'bug-fixer-active' : ''}`}
-              aria-pressed={Boolean(settings.websiteBuilder)}
-              onClick={() => {
-                const next = !settings.websiteBuilder;
-                updateSetting('websiteBuilder', next);
-                if (next) {
-                  if (imageMode) setImageMode(false);
-                  if (videoMode) setVideoMode(false);
-                  if (settings.smartCode) updateSetting('smartCode', false);
-                  if (settings.bugFixer) updateSetting('bugFixer', false);
-                  if (settings.agentMode) updateSetting('agentMode', false);
-                }
-              }}
-            >
-              <WebsiteBuilderIcon />
-              <span>{t.websiteBuilder}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="bug-fixer-button"
+                className={`bug-fixer-button ${settings.bugFixer ? 'bug-fixer-active' : ''}`}
+                aria-pressed={Boolean(settings.bugFixer)}
+                onClick={(e) => handleSelectComposerTool('bugFixer', e.currentTarget)}
+              >
+                <BugFixerIcon />
+                <span>{t.bugFixer}</span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="agent-mode-button"
-              className={`bug-fixer-button agent-mode-button ${settings.agentMode ? 'bug-fixer-active' : ''}`}
-              aria-pressed={Boolean(settings.agentMode)}
-              onClick={() => {
-                const next = !settings.agentMode;
-                updateSetting('agentMode', next);
-                if (next) {
-                  if (imageMode) setImageMode(false);
-                  if (videoMode) setVideoMode(false);
-                  if (settings.smartCode) updateSetting('smartCode', false);
-                  if (settings.bugFixer) updateSetting('bugFixer', false);
-                  if (settings.websiteBuilder) updateSetting('websiteBuilder', false);
-                }
-              }}
-            >
-              <AgentModeIcon />
-              <span>{t.agentMode}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="website-builder-button"
+                className={`bug-fixer-button website-builder-button ${settings.websiteBuilder ? 'bug-fixer-active' : ''}`}
+                aria-pressed={Boolean(settings.websiteBuilder)}
+                onClick={(e) => handleSelectComposerTool('websiteBuilder', e.currentTarget)}
+              >
+                <WebsiteBuilderIcon />
+                <span>{t.websiteBuilder}</span>
+              </button>
 
-            <button
-              type="button"
-              data-testid="video-mode-button"
-              className={`bug-fixer-button video-mode-button ${videoMode ? 'bug-fixer-active' : ''}`}
-              aria-pressed={videoMode}
-              onClick={() => {
-                const next = !videoMode;
-                setVideoMode(next);
-                if (next) {
-                  if (imageMode) setImageMode(false);
-                  if (settings.smartCode || settings.bugFixer || settings.websiteBuilder || settings.agentMode) {
-                    setSettings((prev) => normalizeSettings({
-                      ...prev,
-                      smartCode: false,
-                      bugFixer: false,
-                      websiteBuilder: false,
-                      agentMode: false
-                    }));
-                  }
-                }
-              }}
-            >
-              <VideoModeIcon />
-              <span>{t.videoMode}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="agent-mode-button"
+                className={`bug-fixer-button agent-mode-button ${settings.agentMode ? 'bug-fixer-active' : ''}`}
+                aria-pressed={Boolean(settings.agentMode)}
+                onClick={(e) => handleSelectComposerTool('agentMode', e.currentTarget)}
+              >
+                <AgentModeIcon />
+                <span>{t.agentMode}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="video-mode-button"
+                className={`bug-fixer-button video-mode-button ${videoMode ? 'bug-fixer-active' : ''}`}
+                aria-pressed={videoMode}
+                onClick={(e) => handleSelectComposerTool('videoMode', e.currentTarget)}
+              >
+                <VideoModeIcon />
+                <span>{t.videoMode}</span>
+              </button>
+            </div>
+
+            {toolsRailOverflow.hasMoreLeft && (
+              <button
+                type="button"
+                className="tools-scroll-btn tools-scroll-left"
+                data-testid="tools-scroll-left"
+                aria-label={langMeta.code === 'ar' ? 'تمرير الأدوات لليسار' : 'Scroll tools left'}
+                onClick={() => handleScrollToolsRail('left')}
+              >
+                <RailChevronLeftIcon />
+              </button>
+            )}
           </div>
 
           <p className="composer-disclaimer">{t.disclaimer}</p>
@@ -4440,16 +4651,42 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setSettingsOpen(false);
+            if (e.target === e.currentTarget) {
+              setSettingsOpen(false);
+              setSettingsView('main');
+            }
           }}
         >
           <div className="settings-dialog">
+            {settingsView === 'connectors' ? (
+              <ConnectorsSettingsView
+                langCode={langMeta.code}
+                isRtl={langMeta.dir === 'rtl'}
+                connectedIds={connectedConnectorIds}
+                query={connectorQuery}
+                onQueryChange={setConnectorQuery}
+                onToggleConnector={(connectorId) => {
+                  setConnectedConnectorIds((prev) =>
+                    saveConnectedConnectorIds(toggleConnectorId(prev, connectorId))
+                  );
+                }}
+                onBack={() => setSettingsView('main')}
+                onClose={() => {
+                  setSettingsOpen(false);
+                  setSettingsView('main');
+                }}
+              />
+            ) : (
+              <>
             <div className="settings-header">
               <h2>{t.settingsTitle}</h2>
               <button
                 type="button"
                 className="settings-close"
-                onClick={() => setSettingsOpen(false)}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setSettingsView('main');
+                }}
                 aria-label="Close settings"
               >
                 ×
@@ -4457,6 +4694,42 @@ export default function App() {
             </div>
 
             <div className="settings-body">
+              {(() => {
+                const connectorsCopy = resolveConnectorsCopy(langMeta.code);
+                return (
+                  <button
+                    type="button"
+                    className="settings-connectors-entry"
+                    data-testid="open-connectors-button"
+                    onClick={() => {
+                      setConnectorQuery('');
+                      setSettingsView('connectors');
+                    }}
+                  >
+                    <span className="settings-connectors-left">
+                      <span className="settings-connectors-icon" aria-hidden="true">
+                        <ConnectorEntryVectorIcon />
+                      </span>
+                      <span className="settings-connectors-meta">
+                        <strong>{connectorsCopy.entryTitle}</strong>
+                        <small>{connectorsCopy.entrySub}</small>
+                      </span>
+                    </span>
+                    <span className="settings-connectors-right">
+                      <span
+                        className="settings-connectors-badge"
+                        data-testid="connectors-active-badge"
+                      >
+                        {connectorsCopy.activeBadge(connectedConnectorIds.length)}
+                      </span>
+                      <span className="settings-connectors-chevron" aria-hidden="true">
+                        {langMeta.dir === 'rtl' ? '‹' : '›'}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })()}
+
               <div className="settings-section">
                 <h3>{t.appearanceSection}</h3>
                 <div className="settings-row">
@@ -4508,26 +4781,6 @@ export default function App() {
                     />
                     <span className="settings-slider" />
                   </label>
-                </div>
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-item-title">{ZAKA_TEXT.cache}</div>
-                    <small>{ZAKA_TEXT.cacheDesc}</small>
-                  </div>
-                  <label className="settings-switch">
-                    <input
-                      type="checkbox"
-                      checked={answerCacheEnabled}
-                      onChange={(e) => toggleZakaPref('zaka-answer-cache', setAnswerCacheEnabled, e.target.checked)}
-                    />
-                    <span className="settings-slider" />
-                  </label>
-                </div>
-                <div className="settings-column">
-                  <button type="button" className="settings-secondary-button" onClick={handleClearAnswerCache}>
-                    {ZAKA_TEXT.clearCache}
-                  </button>
-                  {zakaNotice && <small>{zakaNotice}</small>}
                 </div>
                 <div className="settings-row">
                   <div>
@@ -4590,11 +4843,25 @@ export default function App() {
                   </button>
                 </div>
                 <div className="settings-row">
+                  <div className="settings-item-title">
+                    {langMeta.code === 'ar' ? 'سياسة الخصوصية' : 'Privacy Policy'}
+                  </div>
+                  <a
+                    href="/privacy.html"
+                    className="settings-link-button"
+                    data-testid="privacy-policy-link"
+                  >
+                    {langMeta.code === 'ar' ? 'عرض السياسة' : 'View Policy'}
+                  </a>
+                </div>
+                <div className="settings-row">
                   <div className="settings-item-title">{t.versionLabel}</div>
                   <span className="settings-version">Plus AI 1.0</span>
                 </div>
               </div>
             </div>
+              </>
+            )}
           </div>
         </div>
       )}

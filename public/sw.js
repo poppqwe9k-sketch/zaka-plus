@@ -1,7 +1,8 @@
-const CACHE_NAME = 'zaka-plus-v14';
+const CACHE_NAME = 'zaka-plus-v26';
 const APP_CACHE_PREFIX = 'zaka-plus-';
 const APP_SHELL = [
   '/manifest.json?v=5',
+  '/privacy.html',
   '/logo.png?v=6',
   '/pwa-192x192.png?v=5',
   '/pwa-512x512.png?v=5',
@@ -62,15 +63,17 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate') {
+    const isPrivacyRoute = url.pathname === '/privacy.html' || url.pathname === '/privacy' || url.pathname === '/privacy-policy';
+    const cacheTarget = isPrivacyRoute ? '/privacy.html' : '/index.html';
     event.respondWith(
       fetch(new Request(request, { cache: 'no-store' })).then((response) => {
         const contentType = response.headers.get('content-type') || '';
         if (response.ok && contentType.includes('text/html')) {
           const copy = response.clone();
-          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy)));
+          event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(cacheTarget, copy)));
         }
         return response;
-      }).catch(async () => (await caches.match('/index.html')) || Response.error())
+      }).catch(async () => (await caches.match(cacheTarget)) || Response.error())
     );
     return;
   }

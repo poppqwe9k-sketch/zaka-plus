@@ -188,7 +188,6 @@ html:has(.chat-dark), html:has(.chat-dark) body {
   margin: 0 auto;
 }
 .composer-tools { min-height: 32px; display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.composer-tools-bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 7px; }
 .deep-thinking-button { min-height: 33px; display: inline-flex; align-items: center; gap: 7px; padding: 0 13px; border: 1px solid var(--line); border-radius: 999px; color: var(--text); background: var(--surface); cursor: pointer; transition: transform .15s ease, border-color .15s ease, background .15s ease, color .15s ease; }
 .deep-thinking-button:hover { transform: translateY(-1px); border-color: var(--text); background: var(--surface-hover); color: var(--text); }
 .deep-thinking-button.deep-thinking-active { border-color: #14161b; color: #ffffff; background: #14161b; box-shadow: 0 3px 12px #00000018; }
@@ -210,6 +209,7 @@ html:has(.chat-dark), html:has(.chat-dark) body {
   box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(236, 72, 153, 0.18);
 }
 .message-input { flex: 1; width: 100%; min-width: 0; min-height: 40px; max-height: 180px; resize: none; padding: 9px 6px; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 14px; line-height: 1.45; }
+.message-input:focus, .message-input:focus-visible { outline: 0; }
 .message-input::placeholder { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-dark .message-input::placeholder { color: rgba(203, 213, 225, 0.62); }
 .attachment-menu-wrap { position: relative; flex: 0 0 auto; }
@@ -221,6 +221,8 @@ html:has(.chat-dark), html:has(.chat-dark) body {
 .menu-option-icon { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; background: var(--surface-hover); }
 .hidden-file-input { display: none; }
 .send-button { width: 40px; height: 40px; flex: 0 0 40px; display: grid; place-items: center; border: 0; border-radius: 13px; color: #fff; background: #242832; box-shadow: 0 4px 10px #00000020; cursor: pointer; transition: transform .15s ease, background .15s ease, color .15s ease; }
+.send-button.send-button-generate { width: auto; flex: 0 0 auto; flex-basis: auto; min-width: 108px; padding: 0 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.send-button.send-button-generate svg { width: 16px; height: 16px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .chat-dark .send-button { color: #090b10; background: #ffffff; }
 .send-button:hover:not(:disabled) { transform: translateY(-1px); background: #414754; }
 .chat-dark .send-button:hover:not(:disabled) { background: #e2e8f0; }
@@ -271,6 +273,7 @@ html:has(.chat-dark), html:has(.chat-dark) body {
   .message-composer { gap: 6px; padding: 6px 8px; border-radius: 22px; }
   .message-input { min-height: 38px; font-size: 16px; }
   .send-button, .attach-button { width: 38px; height: 38px; flex-basis: 38px; }
+  .send-button.send-button-generate { width: auto; flex: 0 0 auto; flex-basis: auto; min-width: 96px; height: 38px; padding: 0 11px; font-size: 11.5px; }
   .composer-tools-bottom { gap: 6px; }
   .deep-thinking-button { min-height: 31px; padding: 0 10px; gap: 5px; white-space: nowrap; }
   .deep-thinking-button svg { width: 14px; height: 14px; }
@@ -287,19 +290,56 @@ html:has(.chat-dark), html:has(.chat-dark) body {
   .chat-app *, .chat-app *::before, .chat-app *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
 
-/* All mode buttons in one row under the input; swipe sideways to see more */
+/* Single horizontal swipeable tools rail */
+.composer-tools-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  min-width: 0;
+  width: 100%;
+}
 .composer-tools-bottom {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
   flex-wrap: nowrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 7px;
+  margin-top: 0;
+  padding: 2px 2px 3px;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scroll-behavior: smooth;
   scroll-snap-type: x proximity;
   scrollbar-width: none;
-  padding-bottom: 2px;
+  -ms-overflow-style: none;
 }
-.composer-tools-bottom::-webkit-scrollbar { display: none; }
-.composer-tools-bottom > button { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; }
+.composer-tools-bottom::-webkit-scrollbar {
+  display: none;
+}
+.composer-tools-rail[data-more-left="true"][data-more-right="false"] .composer-tools-bottom {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 22px, #000 100%);
+}
+.composer-tools-rail[data-more-left="false"][data-more-right="true"] .composer-tools-bottom {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+}
+.composer-tools-rail[data-more-left="true"][data-more-right="true"] .composer-tools-bottom {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 20px, #000 calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 20px, #000 calc(100% - 20px), transparent 100%);
+}
+.composer-tools-bottom > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  scroll-snap-align: start;
+  touch-action: pan-x manipulation;
+}
 .composer-tools-bottom .bug-fixer-button {
   min-height: 33px;
   padding: 0 13px;
@@ -307,7 +347,52 @@ html:has(.chat-dark), html:has(.chat-dark) body {
   font-size: 13px;
 }
 .composer-tools-bottom .bug-fixer-button svg { width: 15px; height: 15px; }
+.tools-scroll-btn {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 0 2px 8px #00000014;
+  transition: transform .14s ease, background .14s ease, border-color .14s ease;
+}
+.tools-scroll-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--text);
+}
+.tools-scroll-btn:active {
+  transform: scale(0.94);
+}
+.tools-scroll-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.chat-dark .tools-scroll-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+[dir="rtl"] .tools-scroll-right { order: 1; }
+[dir="rtl"] .composer-tools-bottom { order: 2; }
+[dir="rtl"] .tools-scroll-left { order: 3; }
+[dir="ltr"] .tools-scroll-left { order: 1; }
+[dir="ltr"] .composer-tools-bottom { order: 2; }
+[dir="ltr"] .tools-scroll-right { order: 3; }
 @media (max-width: 600px) {
+  .composer-tools-rail { gap: 5px; margin-top: 6px; }
+  .composer-tools-bottom { gap: 6px; }
   .composer-tools-bottom .bug-fixer-button { min-height: 31px; padding: 0 10px; gap: 5px; font-size: 12px; }
   .composer-tools-bottom .bug-fixer-button svg { width: 14px; height: 14px; }
+  .tools-scroll-btn { width: 26px; height: 26px; }
 }

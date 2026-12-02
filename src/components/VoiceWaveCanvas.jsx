@@ -48,15 +48,7 @@ export default function VoiceWaveCanvas({
     }
 
     function drawStaticLine() {
-      const { darkMode: isDark } = stateRef.current;
       ctx.clearRect(0, 0, width, height);
-      const centerY = emblemCenterY !== null ? emblemCenterY : height * 0.44;
-      ctx.beginPath();
-      ctx.moveTo(0, centerY);
-      ctx.lineTo(width, centerY);
-      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(24, 28, 38, 0.12)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
     }
 
     function updateSize() {

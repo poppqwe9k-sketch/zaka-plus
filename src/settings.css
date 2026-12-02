@@ -35,6 +35,24 @@
 .chat-dark .settings-danger { border-color: #60383d; color: #ffb4ad; background: #321f22; }
 .chat-dark .settings-danger:hover { background: #48282d; }
 .settings-version { color: var(--muted); font-size: 12px; }
+.settings-link-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text);
+  background: var(--surface-raised);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background .15s ease, border-color .15s ease;
+}
+.settings-link-button:hover {
+  background: var(--surface-hover);
+  border-color: var(--text);
+}
 @media (max-width: 600px) {
   .settings-overlay { align-items: flex-end; padding: 0; }
   .settings-dialog { width: 100%; max-height: 91dvh; border-radius: 19px 19px 0 0; border-bottom: 0; }
@@ -70,3 +88,272 @@
   font: inherit;
   box-sizing: border-box;
 }
+
+/* Connectors & Plugins in Settings */
+.settings-connectors-entry {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 16px;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, transform .15s ease;
+}
+.settings-connectors-entry:hover {
+  background: var(--surface-hover);
+  border-color: #10b98166;
+}
+.settings-connectors-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.settings-connectors-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.15);
+  color: #10b981;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.settings-connectors-meta {
+  min-width: 0;
+}
+.settings-connectors-meta strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+.settings-connectors-meta small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings-connectors-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.settings-connectors-badge {
+  background: #1a73e8;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.settings-connectors-chevron {
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.connectors-subview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.connectors-subbar {
+  gap: 10px;
+}
+.connectors-subbar h2 {
+  flex: 1 1 auto;
+  text-align: center;
+}
+.connectors-icon-btn {
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background .15s ease;
+}
+.connectors-icon-btn:hover {
+  background: var(--surface-hover);
+}
+.connectors-body {
+  padding-top: 8px;
+}
+.connectors-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 2px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.connectors-installed-scroll {
+  display: flex;
+  gap: 12px;
+  padding: 4px 2px 18px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.connectors-installed-scroll::-webkit-scrollbar {
+  display: none;
+}
+.connectors-installed-box {
+  width: 54px;
+  height: 54px;
+  border-radius: 15px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 10px;
+  cursor: pointer;
+  transition: transform .15s ease, border-color .15s ease;
+}
+.connectors-installed-box:hover {
+  transform: translateY(-1px);
+  border-color: #10b981;
+}
+.connectors-installed-box svg,
+.connectors-installed-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.connectors-more-box {
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: default;
+}
+.connectors-installed-empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 0;
+}
+.connectors-search-wrapper {
+  padding: 0 0 14px;
+}
+.connectors-search-input {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 24px;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+.connectors-search-input:focus {
+  border-color: #1a73e8;
+}
+.connectors-list-group {
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.connectors-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.connectors-row:last-child {
+  border-bottom: 0;
+}
+.connectors-row-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.connectors-brand-logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 11px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  padding: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.connectors-brand-logo svg,
+.connectors-brand-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.connectors-row-text {
+  min-width: 0;
+}
+.connectors-row-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.connectors-row-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+.connector-action-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.connector-action-btn:hover {
+  background: var(--surface-hover);
+}
+.connector-action-btn.connected {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: #10b981;
+  color: #10b981;
+}
+.connectors-empty-search {
+  text-align: center;
+  padding: 20px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+

@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildChatHistoryPayload } from './chatHistory.js';
 
-test('filters out empty messages, failed image messages, and merges consecutive same-role turns', () => {
+test('filters out empty messages, failed image messages, inline error bubbles, and merges consecutive same-role turns', () => {
   const messages = [
     { role: 'user', content: 'صمم لي صورة 10 أشخاص' },
     { role: 'assistant', type: 'image', content: '', imageUrl: 'https://image.pollinations.ai/prompt/test', imageError: false },
+    { role: 'assistant', content: 'حدث خطأ مؤقت', isError: true },
     { role: 'user', content: '   ' },
     { role: 'assistant', type: 'image', content: 'خطأ في الصورة', imageError: true },
     { role: 'user', content: 'ما هي عاصمة مصر؟' }

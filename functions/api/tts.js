@@ -201,7 +201,7 @@ export async function onRequestPost({
             ? () => generateStreamFn({ ...ttsParams, apiKey })
             : (typeof generateFn === 'function'
                 ? null
-                : () => createGeminiClient(apiKey).models.generateContentStream(ttsParams));
+                : () => createGeminiClient(apiKey, { apiVersion: 'v1beta' }).models.generateContentStream(ttsParams));
 
           if (invokeStream) {
             const stream = await invokeStream();
@@ -235,7 +235,7 @@ export async function onRequestPost({
 
         const response = typeof generateFn === 'function'
           ? await generateFn({ ...ttsParams, apiKey })
-          : await createGeminiClient(apiKey).models.generateContent(ttsParams);
+          : await createGeminiClient(apiKey, { apiVersion: 'v1beta' }).models.generateContent(ttsParams);
 
         const inlineParts = extractInlineAudioParts(response);
         const inlineData = inlineParts[0];

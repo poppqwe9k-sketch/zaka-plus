@@ -490,8 +490,16 @@ export function rotateGeminiKeys(env, model = '', now = Date.now()) {
   return [...rotatedPrimary, ...trailingPool];
 }
 
-export function createGeminiClient(apiKey) {
-  return new GoogleGenAI({ apiKey });
+export function createGeminiClient(apiKey, { apiVersion } = {}) {
+  return new GoogleGenAI({
+    apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build'
+      }
+    }
+  });
 }
 
 export function sanitizeSecretFromErrorMessage(message) {

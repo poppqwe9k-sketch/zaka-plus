@@ -583,6 +583,8 @@ test('always injects official Plus AI security system instruction and never lets
   });
   assert.equal(res1.status, 200);
   assert.equal(capturedWithoutPref.systemInstruction, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION);
+  assert.equal(capturedWithoutPref.systemInstruction.includes('أنت مساعد ذكي اسمك "ذكاء بلس" (Thaka Plus)'), true);
+  assert.equal(capturedWithoutPref.systemInstruction.includes('عند سؤالك عن هويتك، أجب بأنك "ذكاء بلس"'), true);
 
   let capturedWithPref = null;
   const req2 = new Request('http://localhost:3000/api/chat', {

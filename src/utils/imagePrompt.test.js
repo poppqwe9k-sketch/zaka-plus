@@ -53,3 +53,31 @@ test('falls back directly to Pollinations URL if /api/image request fails', asyn
   assert.ok(result.imageUrl.startsWith('https://image.pollinations.ai/prompt/'));
   assert.ok(result.imageUrl.includes('width=768&height=768&model=flux&nologo=true&seed='));
 });
+
+test('passes Leonardo style, aspectRatio, and seed options to /api/image', async () => {
+  let sentBody = null;
+  const fakeFetch = async (_url, init) => {
+    sentBody = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        imageUrl: 'https://image.pollinations.ai/prompt/Desert%20oasis?width=1024&height=576&model=flux&nologo=true&seed=99',
+        englishPrompt: 'Desert oasis, Leonardo Vision XL style',
+        seed: 99,
+        model: 'flux',
+        style: 'vision',
+        width: 1024,
+        height: 576
+      })
+    };
+  };
+
+  const result = await generateImageViaApi('واحة صحراوية', { style: 'vision', aspectRatio: '16:9', seed: 99 }, fakeFetch);
+  assert.deepEqual(sentBody, { prompt: 'واحة صحراوية', style: 'vision', aspectRatio: '16:9', seed: 99 });
+  assert.equal(result.width, 1024);
+  assert.equal(result.height, 576);
+  assert.equal(result.style, 'vision');
+  assert.equal(result.seed, 99);
+});
+

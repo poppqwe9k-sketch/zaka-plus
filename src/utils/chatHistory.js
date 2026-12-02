@@ -2,7 +2,7 @@ export function buildChatHistoryPayload(messages, maxMessages = 10) {
   const cleaned = (Array.isArray(messages) ? messages : [])
     .filter((msg) => {
       if (!msg || typeof msg !== 'object') return false;
-      if (msg.imageError) return false;
+      if (msg.imageError || msg.isError) return false;
       if (msg.type === 'image' && (!msg.content || !String(msg.content).trim())) return false;
       const text = typeof msg.content === 'string' ? msg.content.trim() : '';
       if (!text) return false;

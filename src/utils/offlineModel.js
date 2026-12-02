@@ -119,7 +119,7 @@ export const OFFLINE_TEXT = {
     failed: 'فشل تحميل النموذج. تأكد من الإنترنت والمساحة وحاول مرة ثانية.',
     notReady: 'لا يوجد إنترنت. نزّل نموذج الوضع بدون إنترنت من الإعدادات حتى تكدر تسولف بدون نت.',
     badge: '📴 رد من النموذج المحلي (بدون إنترنت)',
-    systemPrompt: 'أنت مساعد ذكي اسمه Plus AI. تعمل الآن بدون إنترنت على جهاز المستخدم. أجب باللغة التي يكتب بها المستخدم، وبإيجاز ووضوح.'
+    systemPrompt: 'أنت مساعد ذكي اسمك "ذكاء بلس" (Thaka Plus). مهمتك مساعدة المستخدمين والإجابة على أسئلتهم وإنجاز مهامهم بدقة واحترافية. عند سؤالك عن هويتك، أجب بأنك "ذكاء بلس". تعمل الآن بدون إنترنت على جهاز المستخدم، فأجب باللغة التي يكتب بها المستخدم وبإيجاز ووضوح.'
   },
   en: {
     sectionTitle: 'Offline mode',
@@ -132,7 +132,7 @@ export const OFFLINE_TEXT = {
     failed: 'Model download failed. Check your connection and storage, then try again.',
     notReady: 'You are offline. Download the offline model from Settings to chat without internet.',
     badge: '📴 Reply from the on-device model (offline)',
-    systemPrompt: 'You are a helpful assistant named Plus AI, running offline on the user\'s device. Reply in the user\'s language, briefly and clearly.'
+    systemPrompt: 'You are an intelligent assistant named "ذكاء بلس" (Thaka Plus). Your mission is to help users, answer their questions, and complete their tasks accurately and professionally. When asked about your identity, answer that you are "ذكاء بلس" (Thaka Plus). You are currently running offline on the user\'s device; reply in the user\'s language, briefly and clearly.'
   }
 };
 
