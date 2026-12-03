@@ -277,16 +277,18 @@
   overflow: hidden;
   margin-bottom: 12px;
 }
+.connectors-row-wrapper {
+  border-bottom: 1px solid var(--line);
+}
+.connectors-row-wrapper:last-child {
+  border-bottom: 0;
+}
 .connectors-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 14px 16px;
-  border-bottom: 1px solid var(--line);
-}
-.connectors-row:last-child {
-  border-bottom: 0;
 }
 .connectors-row-left {
   display: flex;
@@ -315,16 +317,65 @@
 .connectors-row-text {
   min-width: 0;
 }
+.connectors-row-name-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .connectors-row-name {
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
+}
+.connector-live-verified {
+  font-size: 11px;
+  font-weight: 600;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 6px;
+  padding: 1px 6px;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .connectors-row-desc {
   font-size: 12px;
   color: var(--muted);
   margin-top: 2px;
   line-height: 1.45;
+}
+.connectors-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.connector-live-btn {
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.connector-live-btn:hover {
+  background: var(--surface-hover);
+}
+.connector-live-btn.is-open {
+  border-color: #2563eb;
+}
+.connector-live-btn.is-live-connected {
+  background: rgba(16, 185, 129, 0.15);
+  border-color: #10b981;
+  color: #10b981;
 }
 .connector-action-btn {
   width: 34px;
@@ -350,10 +401,206 @@
   border-color: #10b981;
   color: #10b981;
 }
+.connector-live-box {
+  padding: 12px 16px 14px;
+  border-top: 1px dashed var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.connector-live-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.connector-live-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.connector-live-input {
+  flex: 1;
+  min-width: 170px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.connector-live-input:focus {
+  border-color: #2563eb;
+}
+.connector-live-submit {
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 0;
+  background: #2563eb;
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.connector-live-submit:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.connector-live-connected-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.connector-live-account-pill {
+  font-size: 12px;
+  font-weight: 600;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-radius: 8px;
+  padding: 5px 10px;
+}
+.connector-live-disconnect {
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  background: rgba(239, 68, 68, 0.1);
+  color: #ef4444;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.connector-live-status {
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  line-height: 1.45;
+}
+.connector-live-status.is-ok {
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #10b981;
+}
+.connector-live-status.is-err {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+}
+.connector-live-action-box {
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.connector-live-action-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.connector-live-send-btn {
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 0;
+  background: #0284c7;
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  align-self: flex-start;
+}
+.connector-live-send-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.connector-live-google-wrap {
+  display: flex;
+  align-items: center;
+}
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  user-select: none;
+  appearance: none;
+  background-color: #ffffff;
+  border: 1px solid #747775;
+  border-radius: 20px;
+  box-sizing: border-box;
+  color: #1f1f1f;
+  cursor: pointer;
+  font-family: 'Roboto', -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  font-size: 13px;
+  height: 40px;
+  padding: 0 16px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color .2s ease, box-shadow .2s ease;
+}
+.gsi-material-button:hover:not(:disabled) {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  background-color: #f8fafc;
+}
+.gsi-material-button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.gsi-material-button-content-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.gsi-material-button-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.gsi-material-button-contents {
+  font-weight: 500;
+}
+.connector-workspace-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.connector-workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.connector-workspace-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.connector-drive-files {
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: 12px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .connectors-empty-search {
   text-align: center;
   padding: 20px 12px;
   color: var(--muted);
   font-size: 13px;
 }
+
 

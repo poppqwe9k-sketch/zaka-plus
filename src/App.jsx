@@ -58,6 +58,7 @@ import {
   saveConnectedConnectorIds,
   toggleConnectorId
 } from './shared/connectorsCatalog.js';
+import { initWorkspaceAuth } from './services/workspaceAuth.js';
 import {
   LANGUAGES,
   getLanguageMeta,
@@ -505,6 +506,7 @@ export default function App() {
   const [settingsView, setSettingsView] = useState('main');
   const [connectorQuery, setConnectorQuery] = useState('');
   const [connectedConnectorIds, setConnectedConnectorIds] = useState(() => loadConnectedConnectorIds());
+  const [liveConnectorsState, setLiveConnectorsState] = useState({});
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState('auto');
   const [imageAspectRatio, setImageAspectRatio] = useState('1:1');
@@ -1283,6 +1285,9 @@ export default function App() {
   }, [syncServerQuota, userIsAdmin]);
 
   useEffect(() => {
+    const unsubscribeWorkspaceAuth = initWorkspaceAuth(undefined, () => {
+      setLiveConnectorsState((prev) => (prev?.workspace ? { ...prev, workspace: null } : prev));
+    });
     syncServerQuota();
     const intervalId = window.setInterval(() => {
       setDailyQuota((prev) => {
@@ -1357,6 +1362,7 @@ export default function App() {
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     return () => {
+      unsubscribeWorkspaceAuth?.();
       window.clearInterval(intervalId);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
@@ -4665,6 +4671,15 @@ export default function App() {
                 connectedIds={connectedConnectorIds}
                 query={connectorQuery}
                 onQueryChange={setConnectorQuery}
+                liveState={liveConnectorsState}
+                onUpdateLiveState={setLiveConnectorsState}
+                onEnsureConnected={(connectorId) => {
+                  setConnectedConnectorIds((prev) => (
+                    prev.includes(connectorId)
+                      ? prev
+                      : saveConnectedConnectorIds(toggleConnectorId(prev, connectorId))
+                  ));
+                }}
                 onToggleConnector={(connectorId) => {
                   setConnectedConnectorIds((prev) =>
                     saveConnectedConnectorIds(toggleConnectorId(prev, connectorId))

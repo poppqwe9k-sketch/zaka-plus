@@ -114,7 +114,7 @@ test('POST /api/image rotates across GEMINI_KEY_1..GEMINI_KEY_13 for prompt tran
     'A detailed wide photograph of 10 diverse people standing together, wide angle shot, high quality, detailed'
   );
 
-  // Next request continues rotation cleanly from next healthy key
+  // Next request remembers the last working key (img-key-2) directly
   const req2 = new Request('http://localhost:3000/api/image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -133,7 +133,7 @@ test('POST /api/image rotates across GEMINI_KEY_1..GEMINI_KEY_13 for prompt tran
   });
 
   assert.equal(res2.status, 200);
-  assert.equal(secondCallKey, 'img-key-3');
+  assert.equal(secondCallKey, 'img-key-2');
 });
 
 test('POST /api/image supports Leonardo style presets and 16:9 dimensions', async () => {

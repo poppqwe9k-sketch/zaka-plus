@@ -1,6 +1,16 @@
 # Local Cloudflare Worker secret variables. Copy this file to .dev.vars,
 # then replace placeholders locally. Never commit real keys.
 GEMINI_API_KEY=replace-with-your-private-key
+CUSTOM_GEMINI_KEY_1=
+CUSTOM_GEMINI_KEY_2=
+CUSTOM_GEMINI_KEY_3=
+CUSTOM_GEMINI_KEY_4=
+CUSTOM_GEMINI_KEY_5=
+CUSTOM_GEMINI_KEY_6=
+CUSTOM_GEMINI_KEY_7=
+CUSTOM_GEMINI_KEY_8=
+CUSTOM_GEMINI_KEY_9=
+CUSTOM_GEMINI_KEY_10=
 GEMINI_KEYS=
 GEMINI_KEY=
 GEMINI_KEY_1=

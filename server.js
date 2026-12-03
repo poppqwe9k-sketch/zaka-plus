@@ -9,6 +9,7 @@ import { onRequestGet as onQuotaGet } from './functions/api/quota.js';
 import { onRequestPost as onTtsPost } from './functions/api/tts.js';
 import { onRequestPost as onTranscribePost } from './functions/api/transcribe.js';
 import { onRequestGet as onMapsConfigGet } from './functions/api/maps-config.js';
+import { onRequestPost as onConnectorsPost } from './functions/api/connectors.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -106,6 +107,7 @@ mountFunctionHandler('/api/quota', onQuotaGet);
 mountFunctionHandler('/api/tts', onTtsPost);
 mountFunctionHandler('/api/transcribe', onTranscribePost);
 mountFunctionHandler('/api/maps-config', onMapsConfigGet);
+mountFunctionHandler('/api/connectors', onConnectorsPost);
 
 const privacyFilePath = path.resolve(__dirname, isProduction ? 'dist' : 'public', 'privacy.html');
 app.get(['/privacy', '/privacy-policy'], (_req, res) => {

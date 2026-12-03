@@ -5,7 +5,9 @@ import {
   buildWorkerInvalidKeysError,
   getAuthErrorDiagnostic,
   getGeminiApiKeys,
+  getLastSuccessfulGeminiKey,
   markGeminiKeyCooldown,
+  rememberSuccessfulGeminiKey,
   resetKeyRotationForTests,
   rotateGeminiKeys,
   runWithRotatedGeminiKeys,
@@ -31,22 +33,17 @@ test('reads all 19 keys GEMINI_KEY_1 through GEMINI_KEY_19 and deduplicates fall
   assert.equal(keys[18], 'test-key-19');
 });
 
-test('rotates starting key across all 19 secrets in round-robin order on consecutive requests', () => {
+test('starts from first available key in list order and remembers the last working key across requests', () => {
   resetKeyRotationForTests();
   const env = buildThirteenKeyEnv(GEMINI_KEY_COUNT);
-  const firstKeys = [];
-  for (let i = 0; i < 21; i += 1) {
-    const order = rotateGeminiKeys(env);
-    firstKeys.push(order[0]);
-  }
-  assert.deepEqual(firstKeys.slice(0, 19), [
-    'test-key-1', 'test-key-2', 'test-key-3', 'test-key-4', 'test-key-5',
-    'test-key-6', 'test-key-7', 'test-key-8', 'test-key-9', 'test-key-10',
-    'test-key-11', 'test-key-12', 'test-key-13', 'test-key-14', 'test-key-15',
-    'test-key-16', 'test-key-17', 'test-key-18', 'test-key-19'
-  ]);
-  assert.equal(firstKeys[19], 'test-key-1');
-  assert.equal(firstKeys[20], 'test-key-2');
+  assert.equal(rotateGeminiKeys(env)[0], 'test-key-1');
+  assert.equal(rotateGeminiKeys(env)[0], 'test-key-1');
+
+  rememberSuccessfulGeminiKey('test-key-5');
+  const nextOrder = rotateGeminiKeys(env);
+  assert.equal(nextOrder[0], 'test-key-5');
+  assert.equal(nextOrder[1], 'test-key-1');
+  assert.equal(nextOrder.length, 19);
 });
 
 test('skips keys in 429 cooldown and automatically fails over to next healthy key', async () => {
@@ -353,3 +350,94 @@ test('reads API_KEY_1 through API_KEY_19, API_KEY, and API_KEYS without picking 
     'Failed on [REDACTED_ENV] and [REDACTED_ENV]'
   );
 });
+
+test('reads GEMINI_API_KEY followed by CUSTOM_GEMINI_KEY_1..10, ignoring empty or undefined slots', () => {
+  resetKeyRotationForTests();
+  const kPrimary = 'AIzaSyPrimaryKey0000000000000000000';
+  const k1 = 'AIzaSyCustomKey01_00000000000000000';
+  const k4 = 'AIzaSyCustomKey04_00000000000000000';
+  const k10 = 'AIzaSyCustomKey10_00000000000000000';
+  const keys = getGeminiApiKeys({
+    GEMINI_API_KEY: kPrimary,
+    CUSTOM_GEMINI_KEY_1: k1,
+    CUSTOM_GEMINI_KEY_2: '',
+    CUSTOM_GEMINI_KEY_3: '   ',
+    CUSTOM_GEMINI_KEY_4: k4,
+    CUSTOM_GEMINI_KEY_5: undefined,
+    CUSTOM_GEMINI_KEY_10: k10
+  });
+  assert.deepEqual(keys, [kPrimary, k1, k4, k10]);
+  assert.equal(
+    sanitizeSecretFromErrorMessage('Quota exceeded on CUSTOM_GEMINI_KEY_4'),
+    'Quota exceeded on [REDACTED_ENV]'
+  );
+});
+
+test('retries silently from GEMINI_API_KEY through CUSTOM_GEMINI_KEY_1..10 on 429/RESOURCE_EXHAUSTED/invalid key and remembers last working key', async () => {
+  resetKeyRotationForTests();
+  const kPrimary = 'AIzaSyPrimaryQuota00000000000000000';
+  const k1 = 'AIzaSyCustomInvalid01_0000000000000';
+  const k2 = 'AIzaSyCustomQuota02_000000000000000';
+  const k3 = 'AIzaSyCustomHealthy03_0000000000000';
+  const k4 = 'AIzaSyCustomHealthy04_0000000000000';
+
+  const env = {
+    GEMINI_API_KEY: kPrimary,
+    CUSTOM_GEMINI_KEY_1: k1,
+    CUSTOM_GEMINI_KEY_2: k2,
+    CUSTOM_GEMINI_KEY_3: k3,
+    CUSTOM_GEMINI_KEY_4: k4
+  };
+
+  const firstRequestCalls = [];
+  const res1 = await runWithRotatedGeminiKeys(env, async ({ apiKey }) => {
+    firstRequestCalls.push(apiKey);
+    if (apiKey === kPrimary) {
+      const err = new Error('RESOURCE_EXHAUSTED: Quota exceeded');
+      err.status = 429;
+      throw err;
+    }
+    if (apiKey === k1) {
+      const err = new Error('API key not valid. Please pass a valid API key.');
+      err.status = 400;
+      throw err;
+    }
+    if (apiKey === k2) {
+      const err = new Error('429 Too Many Requests');
+      err.status = 429;
+      throw err;
+    }
+    return { ok: true, used: apiKey };
+  }, { model: 'gemini-4-hydrogen' });
+
+  assert.deepEqual(firstRequestCalls, [kPrimary, k1, k2, k3]);
+  assert.equal(res1.used, k3);
+  assert.equal(getLastSuccessfulGeminiKey('gemini-4-hydrogen'), k3);
+
+  // Subsequent request remembers k3 directly and does NOT waste time retrying exhausted/invalid keys!
+  const secondRequestCalls = [];
+  const res2 = await runWithRotatedGeminiKeys(env, async ({ apiKey }) => {
+    secondRequestCalls.push(apiKey);
+    return { ok: true, used: apiKey };
+  }, { model: 'gemini-4-hydrogen' });
+
+  assert.deepEqual(secondRequestCalls, [k3]);
+  assert.equal(res2.used, k3);
+
+  // If k3 later exhausts its quota, failover advances to k4 and updates remembered key to k4
+  const thirdRequestCalls = [];
+  const res3 = await runWithRotatedGeminiKeys(env, async ({ apiKey }) => {
+    thirdRequestCalls.push(apiKey);
+    if (apiKey === k3) {
+      const err = new Error('Quota exceeded');
+      err.status = 429;
+      throw err;
+    }
+    return { ok: true, used: apiKey };
+  }, { model: 'gemini-4-hydrogen' });
+
+  assert.deepEqual(thirdRequestCalls, [k3, k4]);
+  assert.equal(res3.used, k4);
+  assert.equal(getLastSuccessfulGeminiKey('gemini-4-hydrogen'), k4);
+});
+

@@ -6,6 +6,7 @@ import { onRequestGet as onQuotaGet } from './functions/api/quota.js';
 import { onRequestPost as onTtsPost } from './functions/api/tts.js';
 import { onRequestPost as onTranscribePost } from './functions/api/transcribe.js';
 import { onRequestGet as onMapsConfigGet } from './functions/api/maps-config.js';
+import { onRequestPost as onConnectorsPost } from './functions/api/connectors.js';
 
 export default {
   async fetch(request, env) {
@@ -33,6 +34,9 @@ export default {
     }
     if (url.pathname === '/api/maps-config') {
       return onMapsConfigGet({ request, env });
+    }
+    if (url.pathname === '/api/connectors') {
+      return onConnectorsPost({ request, env });
     }
     if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
       const assetRequest = (url.pathname === '/privacy' || url.pathname === '/privacy-policy')

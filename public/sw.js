@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zaka-plus-v26';
+const CACHE_NAME = 'zaka-plus-v27';
 const APP_CACHE_PREFIX = 'zaka-plus-';
 const APP_SHELL = [
   '/manifest.json?v=5',

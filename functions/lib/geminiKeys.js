@@ -7,6 +7,7 @@ import {
 } from '../../src/utils/pacificTime.js';
 
 export const GEMINI_KEY_COUNT = 19;
+export const CUSTOM_GEMINI_KEY_COUNT = 10;
 export const DAILY_QUOTA_PER_KEY = 20;
 export const PLUS_QUOTA_PER_KEY = 1000;
 export const QUOTA_CYCLE_MS = 24 * 60 * 60 * 1000;
@@ -30,18 +31,20 @@ const PLACEHOLDER_KEYS = new Set([
   'nil'
 ]);
 
-let rotationCursor = 0;
 const MODEL_QUOTA_COOLDOWN = new Map();
 const GLOBAL_AUTH_COOLDOWN = new Map();
 const INVALID_AUTH_KEYS = new Set();
 const QUOTA_EXHAUSTED_KEYS_BY_MODEL = new Map();
+const LAST_SUCCESSFUL_KEY_BY_MODEL = new Map();
+let lastSuccessfulGlobalKey = '';
 
 export function resetKeyRotationForTests() {
-  rotationCursor = 0;
   MODEL_QUOTA_COOLDOWN.clear();
   GLOBAL_AUTH_COOLDOWN.clear();
   INVALID_AUTH_KEYS.clear();
   QUOTA_EXHAUSTED_KEYS_BY_MODEL.clear();
+  LAST_SUCCESSFUL_KEY_BY_MODEL.clear();
+  lastSuccessfulGlobalKey = '';
 }
 
 function getCooldownMapKey(apiKey, model = '') {
@@ -162,9 +165,25 @@ export function getGeminiApiKeys(env) {
 
   const envFallback = !hasExplicitEnv && typeof process !== 'undefined' && process.env ? process.env : {};
 
+  const primaryApiKey = source.GEMINI_API_KEY ?? envFallback.GEMINI_API_KEY;
+
+  // Ordered priority rotation keys requested: GEMINI_API_KEY, then CUSTOM_GEMINI_KEY_1..10.
+  const customKeyValues = [
+    source.CUSTOM_GEMINI_KEY_1 ?? envFallback.CUSTOM_GEMINI_KEY_1,
+    source.CUSTOM_GEMINI_KEY_2 ?? envFallback.CUSTOM_GEMINI_KEY_2,
+    source.CUSTOM_GEMINI_KEY_3 ?? envFallback.CUSTOM_GEMINI_KEY_3,
+    source.CUSTOM_GEMINI_KEY_4 ?? envFallback.CUSTOM_GEMINI_KEY_4,
+    source.CUSTOM_GEMINI_KEY_5 ?? envFallback.CUSTOM_GEMINI_KEY_5,
+    source.CUSTOM_GEMINI_KEY_6 ?? envFallback.CUSTOM_GEMINI_KEY_6,
+    source.CUSTOM_GEMINI_KEY_7 ?? envFallback.CUSTOM_GEMINI_KEY_7,
+    source.CUSTOM_GEMINI_KEY_8 ?? envFallback.CUSTOM_GEMINI_KEY_8,
+    source.CUSTOM_GEMINI_KEY_9 ?? envFallback.CUSTOM_GEMINI_KEY_9,
+    source.CUSTOM_GEMINI_KEY_10 ?? envFallback.CUSTOM_GEMINI_KEY_10
+  ].filter(Boolean);
+
   // Explicit static property reads (no dynamic 'GEMINI_KEY_' + i indexing)
   // so every bundler and server runtime resolves all keys reliably.
-  const rawCandidateValues = [
+  const legacyPrimaryValues = [
     source.GEMINI_KEY ?? envFallback.GEMINI_KEY,
     source.GEMINI_KEY_1 ?? envFallback.GEMINI_KEY_1,
     source.GEMINI_KEY_2 ?? envFallback.GEMINI_KEY_2,
@@ -186,8 +205,10 @@ export function getGeminiApiKeys(env) {
     source.GEMINI_KEY_18 ?? envFallback.GEMINI_KEY_18,
     source.GEMINI_KEY_19 ?? envFallback.GEMINI_KEY_19,
     source.GEMINI_KEYS ?? envFallback.GEMINI_KEYS,
-    source.GEMINI_API_KEYS ?? envFallback.GEMINI_API_KEYS,
-    source.GEMINI_API_KEY ?? envFallback.GEMINI_API_KEY,
+    source.GEMINI_API_KEYS ?? envFallback.GEMINI_API_KEYS
+  ].filter(Boolean);
+
+  const secondaryCandidateValues = [
     source.GEMINI_API_KEY_1 ?? envFallback.GEMINI_API_KEY_1,
     source.GEMINI_API_KEY_2 ?? envFallback.GEMINI_API_KEY_2,
     source.GEMINI_API_KEY_3 ?? envFallback.GEMINI_API_KEY_3,
@@ -219,19 +240,24 @@ export function getGeminiApiKeys(env) {
     source.API_KEY_19 ?? envFallback.API_KEY_19
   ].filter(Boolean);
 
+  const prioritizePrimaryAndCustom = customKeyValues.length > 0 || legacyPrimaryValues.length === 0;
+  const rawCandidateValues = prioritizePrimaryAndCustom
+    ? [primaryApiKey, ...customKeyValues, ...legacyPrimaryValues, ...secondaryCandidateValues].filter(Boolean)
+    : [...legacyPrimaryValues, primaryApiKey, ...secondaryCandidateValues].filter(Boolean);
+
   const modeCandidates = extractKeysFromRawValue(source.GEMINI_MODE ?? envFallback.GEMINI_MODE)
     .filter((k) => GOOGLE_API_KEY_PATTERN.test(k));
 
-  // Also capture any extra GEMINI_*KEY*, GOOGLE_*KEY*, or API_KEY* secrets (e.g. GEMINI_KEY_20, API_KEY_20)
+  // Also capture any extra CUSTOM_GEMINI_KEY*, GEMINI_*KEY*, GOOGLE_*KEY*, or API_KEY* secrets
   const extraNamedValues = [];
   for (const obj of [source, envFallback]) {
     if (!obj || typeof obj !== 'object') continue;
     for (const [envName, envVal] of Object.entries(obj)) {
       if (envName === 'GEMINI_KEYS' || envName === 'GEMINI_API_KEYS' || envName === 'API_KEYS') continue;
       if (/FIREBASE|MAPS|CLOUD|STRIPE|OAUTH|VITE_/i.test(envName)) continue;
-      if (/^(?:GEMINI|GOOGLE|API)_.*(?:COUNT|INDEX|MODE|MODEL|ENABLED|URL|ENDPOINT|LIMIT|TIMEOUT|HOST|DOMAIN|PROJECT|ID)$/i.test(envName)) continue;
+      if (/^(?:CUSTOM_GEMINI|GEMINI|GOOGLE|API)_.*(?:COUNT|INDEX|MODE|MODEL|ENABLED|URL|ENDPOINT|LIMIT|TIMEOUT|HOST|DOMAIN|PROJECT|ID)$/i.test(envName)) continue;
       if (
-        !/^(?:GEMINI|GOOGLE)_.*KEY/i.test(envName)
+        !/^(?:CUSTOM_GEMINI_KEY|(?:GEMINI|GOOGLE)_.*KEY)/i.test(envName)
         && !/^GEMINI_?\d+$/i.test(envName)
         && !/^API_KEYS?(?:_\d+|_[A-Z0-9_]+)?$/i.test(envName)
       ) continue;
@@ -371,6 +397,22 @@ export function markGeminiKeyQuotaExhausted(apiKey, model = 'gemini-4-hydrogen',
   }
 }
 
+export function rememberSuccessfulGeminiKey(apiKey, model = '') {
+  if (typeof apiKey !== 'string' || !apiKey) return;
+  clearGeminiKeyFailureState(apiKey, model);
+  lastSuccessfulGlobalKey = apiKey;
+  if (model) {
+    LAST_SUCCESSFUL_KEY_BY_MODEL.set(model, apiKey);
+  }
+}
+
+export function getLastSuccessfulGeminiKey(model = '') {
+  if (model && LAST_SUCCESSFUL_KEY_BY_MODEL.has(model)) {
+    return LAST_SUCCESSFUL_KEY_BY_MODEL.get(model) || '';
+  }
+  return lastSuccessfulGlobalKey || '';
+}
+
 export function clearGeminiKeyFailureState(apiKey, model = 'gemini-4-hydrogen') {
   if (typeof apiKey !== 'string' || !apiKey) return;
   INVALID_AUTH_KEYS.delete(apiKey);
@@ -393,9 +435,28 @@ export function clearModelQuotaExhausted(model = 'gemini-4-hydrogen') {
 
 export function markGeminiKeyCooldown(apiKey, error, model = '', now = Date.now()) {
   if (typeof apiKey !== 'string' || !apiKey) return;
+  if (lastSuccessfulGlobalKey === apiKey) {
+    lastSuccessfulGlobalKey = '';
+  }
+  if (model) {
+    if (LAST_SUCCESSFUL_KEY_BY_MODEL.get(model) === apiKey) {
+      LAST_SUCCESSFUL_KEY_BY_MODEL.delete(model);
+    }
+  } else {
+    for (const [mKey, remembered] of LAST_SUCCESSFUL_KEY_BY_MODEL.entries()) {
+      if (remembered === apiKey) {
+        LAST_SUCCESSFUL_KEY_BY_MODEL.delete(mKey);
+      }
+    }
+  }
   if (isAuthKeyError(error)) {
     INVALID_AUTH_KEYS.add(apiKey);
     GLOBAL_AUTH_COOLDOWN.set(apiKey, now + AUTH_COOLDOWN_MS);
+    for (const [mKey, remembered] of LAST_SUCCESSFUL_KEY_BY_MODEL.entries()) {
+      if (remembered === apiKey) {
+        LAST_SUCCESSFUL_KEY_BY_MODEL.delete(mKey);
+      }
+    }
     return;
   }
   if (isQuotaExhaustedError(error)) {
@@ -478,16 +539,19 @@ export function rotateGeminiKeys(env, model = '', now = Date.now()) {
     .filter((key) => isAuthKeyInCooldown(key, now))
     .sort((a, b) => (GLOBAL_AUTH_COOLDOWN.get(a) || 0) - (GLOBAL_AUTH_COOLDOWN.get(b) || 0));
 
-  const primaryPool = healthyKeys.length > 0 ? healthyKeys : (quotaOnlyCooled.length > 0 ? quotaOnlyCooled : authCooled);
-  const start = rotationCursor % primaryPool.length;
-  rotationCursor = (start + 1) % primaryPool.length;
-  const rotatedPrimary = [...primaryPool.slice(start), ...primaryPool.slice(0, start)];
+  const preferredKey = (model && LAST_SUCCESSFUL_KEY_BY_MODEL.get(model)) || lastSuccessfulGlobalKey;
+  let orderedHealthy = healthyKeys;
+  if (preferredKey && healthyKeys.includes(preferredKey)) {
+    orderedHealthy = [preferredKey, ...healthyKeys.filter((key) => key !== preferredKey)];
+  }
 
-  const trailingPool = healthyKeys.length > 0
-    ? [...quotaOnlyCooled, ...authCooled]
-    : (quotaOnlyCooled.length > 0 ? authCooled : []);
-
-  return [...rotatedPrimary, ...trailingPool];
+  if (orderedHealthy.length > 0) {
+    return [...orderedHealthy, ...quotaOnlyCooled, ...authCooled];
+  }
+  if (quotaOnlyCooled.length > 0) {
+    return [...quotaOnlyCooled, ...authCooled];
+  }
+  return authCooled;
 }
 
 export function createGeminiClient(apiKey, { apiVersion } = {}) {
@@ -508,7 +572,7 @@ export function sanitizeSecretFromErrorMessage(message) {
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
-    .replace(/\b(?:GEMINI_(?:API_)?KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
+    .replace(/\b(?:CUSTOM_GEMINI_KEY|GEMINI_(?:API_)?KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
 }
 
 function extractUpstreamErrorDetail(error) {
@@ -614,7 +678,7 @@ export async function runWithRotatedGeminiKeys(env, taskFn, { model = '', now = 
         keyIndex: index,
         totalKeys: keysToTry.length
       });
-      clearGeminiKeyFailureState(apiKey, model);
+      rememberSuccessfulGeminiKey(apiKey, model);
       return result;
     } catch (error) {
       lastError = error;

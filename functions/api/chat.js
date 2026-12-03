@@ -23,6 +23,7 @@ import {
   isQuotaExhaustedError,
   isStrictKeyAuthError,
   markGeminiKeyCooldown,
+  rememberSuccessfulGeminiKey,
   rotateGeminiKeys,
   sanitizeSecretFromErrorMessage,
   isUsingUserGeminiKey,
@@ -569,7 +570,7 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
           }
           const sources = extractGroundingSources(response);
           if (configuredKeys.length > 0 && activeKey) {
-            clearGeminiKeyFailureState(activeKey, currentModel);
+            rememberSuccessfulGeminiKey(activeKey, currentModel);
           }
           return {
             reply,
