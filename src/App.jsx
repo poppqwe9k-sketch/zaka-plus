@@ -51,6 +51,7 @@ import VideoGenerationCard from './components/VideoGenerationCard.jsx';
 import VoiceCallModal from './components/VoiceCallModal.jsx';
 import VoiceWaveCanvas from './components/VoiceWaveCanvas.jsx';
 import ConnectorsSettingsView from './components/ConnectorsSettingsView.jsx';
+import PwaInstall from './PwaInstall.jsx';
 import { ConnectorEntryVectorIcon } from './components/ConnectorBrandLogo.jsx';
 import {
   loadConnectedConnectorIds,
@@ -3851,6 +3852,10 @@ export default function App() {
               {shareStatus.message}
             </div>
           )}
+        </div>
+
+        <div className="pwa-install-mount">
+          <PwaInstall />
         </div>
 
         <div className="sidebar-footer">

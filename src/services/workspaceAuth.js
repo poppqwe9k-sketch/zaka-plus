@@ -75,7 +75,7 @@ export async function fetchWorkspaceOverview(accessToken = cachedAccessToken, fe
     fetchImpl('https://www.googleapis.com/drive/v3/files?pageSize=5&fields=files(id,name,mimeType)', { headers })
   ]);
 
-  if (profileRes.status === 401 || driveRes.status === 401) {
+  if (profileRes.status === 401 || messagesRes.status === 401 || driveRes.status === 401) {
     cachedAccessToken = null;
     throw new Error('انتهت صلاحية جلسة Google Workspace. يرجى إعادة الربط بحساب Google.');
   }

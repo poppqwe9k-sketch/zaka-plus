@@ -1,7 +1,9 @@
 import {
   createGeminiClient,
   getGeminiApiKeys,
-  runWithRotatedGeminiKeys
+  runWithRotatedGeminiKeys,
+  sanitizeSecretFromErrorMessage,
+  withUserGeminiKey
 } from '../lib/geminiKeys.js';
 
 export const POLLINATIONS_IMAGE_BASE = 'https://image.pollinations.ai/prompt';
@@ -30,7 +32,7 @@ export const IMAGE_SIZE_PRESETS = {
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store'
 };
@@ -316,7 +318,7 @@ export async function generatePollinationsImage({
 
 export async function onRequestPost({
   request,
-  env = (typeof process !== 'undefined' && process.env ? process.env : {}),
+  env: rawEnv = (typeof process !== 'undefined' && process.env ? process.env : {}),
   fetchImpl = fetch,
   translatePrompt,
   generateFn = null,
@@ -325,6 +327,7 @@ export async function onRequestPost({
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+  const env = withUserGeminiKey(request, rawEnv);
   if (request.method !== 'POST') {
     return json({ error: 'يرجى استخدام POST لتوليد الصور.' }, 405);
   }
@@ -343,7 +346,7 @@ export async function onRequestPost({
 
   const style = typeof body?.style === 'string' ? body.style.trim() : 'auto';
   const aspectRatio = typeof body?.aspectRatio === 'string' ? body.aspectRatio.trim() : '1:1';
-  const requestSeed = seed ?? (Number.isFinite(Number(body?.seed)) ? Number(body.seed) : undefined);
+  const requestSeed = seed ?? (Number.isFinite(Number(body?.seed)) ? Number(body?.seed) : undefined);
 
   try {
     const result = await generatePollinationsImage({
@@ -359,9 +362,10 @@ export async function onRequestPost({
     return json(result, 200);
   } catch (error) {
     const status = typeof error?.status === 'number' && error.status >= 400 ? error.status : 502;
+    const message = error instanceof Error ? sanitizeSecretFromErrorMessage(error.message) : 'تعذر توليد الصورة.';
     return json(
       {
-        error: error instanceof Error ? error.message : 'تعذر توليد الصورة.'
+        error: message
       },
       status
     );

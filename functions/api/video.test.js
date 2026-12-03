@@ -19,6 +19,7 @@ test('POST /api/video validates missing prompt/image and starts background omni 
   });
   const badRes = await handleVideo(badReq, {});
   assert.equal(badRes.status, 400);
+  assert.equal(badRes.headers.get('cache-control'), 'no-store');
 
   let capturedParams = null;
   const goodReq = new Request('http://localhost/api/video', {
@@ -135,3 +136,23 @@ test('GET /api/video polls status and serves raw MP4 bytes when raw=1', async ()
   const rawText = Buffer.from(await rawRes.arrayBuffer()).toString('utf8');
   assert.equal(rawText, 'FAKE_MP4_HEADER_BYTES');
 });
+
+test('getPrioritizedVideoApiKeys isolates explicit env from process.env and honors X-User-Gemini-Key', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'AIzaProcessEnvKeyShouldNotLeak12345678';
+  try {
+    const isolated = getPrioritizedVideoApiKeys({ GEMINI_KEY_1: 'AIzaExplicitEnvKeyOnly1234567890' });
+    assert.deepEqual(isolated, ['AIzaExplicitEnvKeyOnly1234567890']);
+
+    const optsRes = await handleVideo(
+      new Request('http://localhost/api/video', { method: 'OPTIONS' }),
+      {}
+    );
+    assert.equal(optsRes.status, 204);
+    assert.match(optsRes.headers.get('access-control-allow-headers') || '', /X-User-Gemini-Key/);
+  } finally {
+    if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+

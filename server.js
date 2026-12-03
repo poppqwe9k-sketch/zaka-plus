@@ -10,6 +10,7 @@ import { onRequestPost as onTtsPost } from './functions/api/tts.js';
 import { onRequestPost as onTranscribePost } from './functions/api/transcribe.js';
 import { onRequestGet as onMapsConfigGet } from './functions/api/maps-config.js';
 import { onRequestPost as onConnectorsPost } from './functions/api/connectors.js';
+import { sanitizeSecretFromErrorMessage } from './functions/lib/geminiKeys.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -17,6 +18,12 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 const app = express();
 app.use(express.json({ limit: '40mb' }));
+app.use((err, _req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({ ok: false, error: 'تعذر قراءة الطلب؛ يجب أن يكون JSON صالحاً.' });
+  }
+  return next(err);
+});
 app.use(['/sw.js', '/service-worker.js'], (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   next();
@@ -87,8 +94,9 @@ function mountFunctionHandler(routePath, handler) {
         return;
       }
       if (!res.headersSent) {
+        const rawErr = error instanceof Error ? error.message : 'حدث خطأ داخلي في الخادم.';
         res.status(502).json({
-          error: error instanceof Error ? error.message : 'حدث خطأ داخلي في الخادم.'
+          error: sanitizeSecretFromErrorMessage(rawErr)
         });
       } else if (!res.writableEnded) {
         res.end();

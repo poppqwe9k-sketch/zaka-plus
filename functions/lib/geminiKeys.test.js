@@ -4,8 +4,11 @@ import {
   GEMINI_KEY_COUNT,
   buildWorkerInvalidKeysError,
   getAuthErrorDiagnostic,
+  getErrorStatus,
   getGeminiApiKeys,
   getLastSuccessfulGeminiKey,
+  getServerQuotaSnapshot,
+  isKnownInvalidAuthKey,
   markGeminiKeyCooldown,
   rememberSuccessfulGeminiKey,
   resetKeyRotationForTests,
@@ -109,8 +112,8 @@ test('isolates Resource has been exhausted 429 cooldowns per model so fallback m
     /Resource has been exhausted/
   );
 
-  // All 13 keys should remain healthy and rotated for gemini-2.5-flash
-  const flashKeys = rotateGeminiKeys(env, 'gemini-2.5-flash');
+  // All 13 keys should remain healthy and rotated for gemini-3.5-flash-lite
+  const flashKeys = rotateGeminiKeys(env, 'gemini-3.5-flash-lite');
   assert.equal(flashKeys.length, 13);
 
   const tried = [];
@@ -120,7 +123,7 @@ test('isolates Resource has been exhausted 429 cooldowns per model so fallback m
       tried.push(apiKey);
       return { ok: true, apiKey };
     },
-    { model: 'gemini-2.5-flash' }
+    { model: 'gemini-3.5-flash-lite' }
   );
   assert.equal(res.ok, true);
   assert.equal(tried.length, 1);
@@ -441,3 +444,59 @@ test('retries silently from GEMINI_API_KEY through CUSTOM_GEMINI_KEY_1..10 on 42
   assert.equal(getLastSuccessfulGeminiKey('gemini-4-hydrogen'), k4);
 });
 
+test('scopes non-strict 403 permission errors to that model without poisoning validKeyCount across other models', () => {
+  resetKeyRotationForTests();
+  const k1 = 'AIzaSyScopedPermKey01_0000000000000';
+  const k2 = 'AIzaSyScopedPermKey02_0000000000000';
+  const env = { GEMINI_API_KEY: k1, CUSTOM_GEMINI_KEY_1: k2 };
+
+  const scopedErr = new Error('Model gemini-omni-1.2-flash requires billing enabled.');
+  scopedErr.status = 403;
+  markGeminiKeyCooldown(k1, scopedErr, 'gemini-omni-1.2-flash');
+
+  assert.equal(isKnownInvalidAuthKey(k1), false);
+  const snapshot = getServerQuotaSnapshot(env, 'gemini-4-hydrogen');
+  assert.equal(snapshot.validKeyCount, 2);
+  assert.equal(rotateGeminiKeys(env, 'gemini-4-hydrogen')[0], k1);
+  assert.equal(rotateGeminiKeys(env, 'gemini-omni-1.2-flash')[0], k2);
+});
+
+test('parses embedded ApiError JSON statuses, quoted KEY="Bearer ..." assignments, and redacts header/Google env names', () => {
+  resetKeyRotationForTests();
+  const k1 = 'AIzaSyQuotedAssignKey01_00000000000';
+  const keys = getGeminiApiKeys({
+    CUSTOM_GEMINI_KEY_1: `CUSTOM_GEMINI_KEY_1="Bearer ${k1}"`
+  });
+  assert.deepEqual(keys, [k1]);
+
+  const prefixedErr = new Error('ApiError: {"error":{"code":429,"message":"Too many requests","status":"RESOURCE_EXHAUSTED"}}');
+  assert.equal(getErrorStatus(prefixedErr), 429);
+
+  const redacted = sanitizeSecretFromErrorMessage('Header x-user-gemini-key failed on GOOGLE_GENERATIVE_AI_API_KEY');
+  assert.equal(redacted, 'Header [REDACTED_HEADER] failed on [REDACTED_ENV]');
+});
+
+test('clears remembered preferred key when a 503 transient failure occurs so subsequent requests advance', async () => {
+  resetKeyRotationForTests();
+  const k1 = 'AIzaSyTransientKey01_00000000000000';
+  const k2 = 'AIzaSyTransientKey02_00000000000000';
+  const env = { GEMINI_API_KEY: k1, CUSTOM_GEMINI_KEY_1: k2 };
+
+  rememberSuccessfulGeminiKey(k1, 'gemini-4-hydrogen');
+  assert.equal(getLastSuccessfulGeminiKey('gemini-4-hydrogen'), k1);
+
+  const calls = [];
+  const res = await runWithRotatedGeminiKeys(env, async ({ apiKey }) => {
+    calls.push(apiKey);
+    if (apiKey === k1) {
+      const err = new Error('Service Unavailable');
+      err.status = 503;
+      throw err;
+    }
+    return { ok: true, apiKey };
+  }, { model: 'gemini-4-hydrogen' });
+
+  assert.deepEqual(calls, [k1, k2]);
+  assert.equal(res.apiKey, k2);
+  assert.equal(getLastSuccessfulGeminiKey('gemini-4-hydrogen'), k2);
+});

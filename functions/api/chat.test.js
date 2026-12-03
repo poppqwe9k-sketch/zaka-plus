@@ -320,7 +320,7 @@ test('POST /api/chat returns accurate quotaMeta on success, rotation 429, and pr
   assert.equal(validBody.quotaMeta.succeeded, true);
 });
 
-test('auto-falls back to gemini-2.5-flash-lite on same API keys when primary gemini-4-hydrogen exhausts all keys with 429', async () => {
+test('auto-falls back to gemini-3.5-flash-lite on same API keys when primary gemini-4-hydrogen exhausts all keys with 429', async () => {
   const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
   resetKeyRotationForTests();
 
@@ -442,7 +442,7 @@ test('enables Google Search grounding when deepThinking is true and returns sani
   ]);
 });
 
-test('routes selectedModel: plus-fast directly to gemini-2.5-flash-lite and preserves googleSearch when deepThinking is active', async () => {
+test('routes selectedModel: plus-fast directly to gemini-3.5-flash-lite and preserves googleSearch when deepThinking is active', async () => {
   const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
   resetKeyRotationForTests();
 

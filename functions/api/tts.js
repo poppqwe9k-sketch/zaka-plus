@@ -1,8 +1,10 @@
 import {
+  USER_KEY_INVALID_ERROR_MESSAGE,
   createGeminiClient,
   getErrorStatus,
   runWithRotatedGeminiKeys,
-  sanitizeSecretFromErrorMessage
+  sanitizeSecretFromErrorMessage,
+  withUserGeminiKey
 } from '../lib/geminiKeys.js';
 import { prepareTextForSpeech } from '../../src/utils/voiceCall.js';
 import {
@@ -28,7 +30,7 @@ const ALLOWED_VOICES = new Set(TTS_PRESET_VOICES.map((voice) => voice.id));
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key',
   'Cache-Control': 'no-store'
 };
 
@@ -107,7 +109,7 @@ export async function onRequestOptions() {
 
 export async function onRequestPost({
   request,
-  env = (typeof process !== 'undefined' && process.env ? process.env : {}),
+  env: rawEnv = (typeof process !== 'undefined' && process.env ? process.env : {}),
   generateFn = null,
   generateStreamFn = null,
   dialogueScriptFn = null
@@ -116,6 +118,7 @@ export async function onRequestPost({
     if (request.method === 'OPTIONS') {
       return onRequestOptions();
     }
+    const env = withUserGeminiKey(request, rawEnv);
     if (request.method !== 'POST') {
       return json({ error: 'Method Not Allowed' }, 405);
     }
@@ -278,6 +281,13 @@ export async function onRequestPost({
       ...(dialogueTurns ? { dialogueTurns } : {})
     });
   } catch (error) {
+    if (error?.userKeyInvalid) {
+      return json({
+        ok: false,
+        errorCode: 'USER_KEY_INVALID',
+        error: USER_KEY_INVALID_ERROR_MESSAGE
+      }, 400);
+    }
     const rawMsg = error instanceof Error ? error.message : 'تعذر توليد الصوت حالياً.';
     const rawStatus = getErrorStatus(error);
     const status = rawStatus === 400 || rawStatus === 401 || rawStatus === 403 || rawStatus === 429

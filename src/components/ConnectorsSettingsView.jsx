@@ -552,7 +552,7 @@ export default function ConnectorsSettingsView({
                   <span className="gsi-material-button-contents">
                     {googleBusy
                       ? (isArabic ? 'جاري الربط بـ Google...' : 'Connecting Google...')
-                      : (isArabic ? 'Sign in with Google — ربط Gmail و Drive' : 'Sign in with Google')}
+                      : (isArabic ? 'المتابعة بحساب Google' : 'Sign in with Google')}
                   </span>
                 </span>
               </button>

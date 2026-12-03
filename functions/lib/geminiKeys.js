@@ -28,7 +28,9 @@ const PLACEHOLDER_KEYS = new Set([
   'null',
   'undefined',
   'none',
-  'nil'
+  'nil',
+  'bearer',
+  'x-goog-api-key'
 ]);
 
 const MODEL_QUOTA_COOLDOWN = new Map();
@@ -60,6 +62,16 @@ function normalizeRawKey(raw) {
       .replace(/(?:\\["']|["'`])+$/, '')
       .trim();
   }
+  const envAssignMatch = cleaned.match(/^[A-Za-z0-9_.-]+\s*=\s*(.+)$/);
+  if (envAssignMatch) {
+    cleaned = envAssignMatch[1].trim();
+    for (let pass = 0; pass < 3; pass += 1) {
+      cleaned = cleaned
+        .replace(/^(?:\\["']|["'`])+/, '')
+        .replace(/(?:\\["']|["'`])+$/, '')
+        .trim();
+    }
+  }
   cleaned = cleaned
     .replace(/^(?:bearer|x-goog-api-key)\s*:?\s+/i, '')
     .trim();
@@ -70,10 +82,6 @@ function normalizeRawKey(raw) {
       .trim();
   }
   if (!cleaned || /\s/.test(cleaned)) return '';
-  const envAssignMatch = cleaned.match(/^[A-Za-z0-9_.-]+\s*=\s*(AIza[0-9A-Za-z_-]{20,})$/);
-  if (envAssignMatch) {
-    cleaned = envAssignMatch[1];
-  }
   const lower = cleaned.toLowerCase();
   if (PLACEHOLDER_KEYS.has(lower)) return '';
   if (lower.startsWith('replace-with') || lower.startsWith('your_api_key') || lower.startsWith('your-api-key')) {
@@ -290,14 +298,23 @@ export function getErrorStatus(error) {
   if (typeof error?.statusCode === 'number' && error.statusCode > 0) return error.statusCode;
   if (typeof error?.code === 'number' && error.code > 0) return error.code;
   if (typeof error?.error?.code === 'number' && error.error.code > 0) return error.error.code;
-  if (typeof error?.message === 'string' && error.message.trim().startsWith('{')) {
-    try {
-      const parsed = JSON.parse(error.message);
-      if (typeof parsed?.error?.code === 'number' && parsed.error.code > 0) {
-        return parsed.error.code;
+  if (typeof error?.cause?.status === 'number' && error.cause.status > 0) return error.cause.status;
+  if (typeof error?.message === 'string') {
+    const trimmed = error.message.trim();
+    const jsonStart = trimmed.indexOf('{');
+    if (jsonStart >= 0) {
+      try {
+        const parsed = JSON.parse(trimmed.slice(jsonStart));
+        if (typeof parsed?.error?.code === 'number' && parsed.error.code > 0) {
+          return parsed.error.code;
+        }
+      } catch {
+        // Ignore JSON parse failure.
       }
-    } catch {
-      // Ignore JSON parse failure.
+    }
+    const statusMatch = trimmed.match(/(?:\bgot status:\s*|\[|\bHTTP\s+)(400|401|403|404|429|500|502|503|504)\b/i);
+    if (statusMatch) {
+      return Number(statusMatch[1]);
     }
   }
   return 0;
@@ -358,7 +375,7 @@ export function isQuotaExhaustedError(error) {
     || msg.includes('too many requests')
     || msg.includes('exceeded')
     || msg.includes('limit: 20')
-    || msg.includes('429')
+    || /\b429\b/.test(msg)
   );
 }
 
@@ -422,9 +439,8 @@ export function clearGeminiKeyFailureState(apiKey, model = 'gemini-4-hydrogen') 
   if (map) map.delete(apiKey);
 }
 
-export function clearModelQuotaExhausted(model = 'gemini-4-hydrogen') {
+export function clearModelShortCooldown(model = 'gemini-4-hydrogen') {
   const targetModel = model || 'gemini-4-hydrogen';
-  QUOTA_EXHAUSTED_KEYS_BY_MODEL.delete(targetModel);
   const suffix = `::${targetModel}`;
   for (const key of MODEL_QUOTA_COOLDOWN.keys()) {
     if (key.endsWith(suffix)) {
@@ -433,7 +449,7 @@ export function clearModelQuotaExhausted(model = 'gemini-4-hydrogen') {
   }
 }
 
-export function markGeminiKeyCooldown(apiKey, error, model = '', now = Date.now()) {
+function clearPreferredKeyOnFailure(apiKey, model = '') {
   if (typeof apiKey !== 'string' || !apiKey) return;
   if (lastSuccessfulGlobalKey === apiKey) {
     lastSuccessfulGlobalKey = '';
@@ -449,7 +465,16 @@ export function markGeminiKeyCooldown(apiKey, error, model = '', now = Date.now(
       }
     }
   }
-  if (isAuthKeyError(error)) {
+}
+
+export function markGeminiKeyCooldown(apiKey, error, model = '', now = Date.now()) {
+  if (typeof apiKey !== 'string' || !apiKey) return;
+  clearPreferredKeyOnFailure(apiKey, model);
+
+  // Only globally quarantine keys with strict key/auth/restriction errors.
+  // Model-specific or feature-specific 403s stay scoped to that model cooldown so
+  // healthy keys remain available for all other models and quota reporting.
+  if (isStrictKeyAuthError(error)) {
     INVALID_AUTH_KEYS.add(apiKey);
     GLOBAL_AUTH_COOLDOWN.set(apiKey, now + AUTH_COOLDOWN_MS);
     for (const [mKey, remembered] of LAST_SUCCESSFUL_KEY_BY_MODEL.entries()) {
@@ -459,6 +484,13 @@ export function markGeminiKeyCooldown(apiKey, error, model = '', now = Date.now(
     }
     return;
   }
+
+  if (isAuthKeyError(error)) {
+    const key = getCooldownMapKey(apiKey, model);
+    MODEL_QUOTA_COOLDOWN.set(key, now + QUOTA_COOLDOWN_MS);
+    return;
+  }
+
   if (isQuotaExhaustedError(error)) {
     markGeminiKeyQuotaExhausted(apiKey, model || 'gemini-4-hydrogen', now);
   }
@@ -497,12 +529,6 @@ export function getServerQuotaSnapshot(
     nextResetAt: getNextPacificResetMs(now),
     ptDateKey: getPacificDateKey(now)
   };
-}
-
-export function getDualServerQuotaSnapshot(env, now = Date.now()) {
-  const plusPlus = getServerQuotaSnapshot(env, 'gemini-4-hydrogen', now, DAILY_QUOTA_PER_KEY);
-  const plus = getServerQuotaSnapshot(env, 'gemini-3.5-flash-lite', now, PLUS_QUOTA_PER_KEY);
-  return { plusPlus, plus };
 }
 
 export function isKnownInvalidAuthKey(apiKey) {
@@ -572,7 +598,8 @@ export function sanitizeSecretFromErrorMessage(message) {
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
-    .replace(/\b(?:CUSTOM_GEMINI_KEY|GEMINI_(?:API_)?KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]');
+    .replace(/\b(?:CUSTOM_GEMINI_KEY|GEMINI_(?:API_)?KEYS?|GOOGLE_(?:GENERATIVE_AI_|GEMINI_)?API_KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]')
+    .replace(/\bx-user-gemini-key\b/gi, '[REDACTED_HEADER]');
 }
 
 function extractUpstreamErrorDetail(error) {
@@ -581,9 +608,10 @@ function extractUpstreamErrorDetail(error) {
     ? error.message
     : (typeof error === 'string' ? error : (typeof error?.error?.message === 'string' ? error.error.message : ''));
   let cleanMessage = String(raw || '').trim();
-  if (cleanMessage.startsWith('{')) {
+  const jsonStart = cleanMessage.indexOf('{');
+  if (jsonStart >= 0) {
     try {
-      const parsed = JSON.parse(cleanMessage);
+      const parsed = JSON.parse(cleanMessage.slice(jsonStart));
       if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
         cleanMessage = parsed.error.message.trim();
       }
@@ -689,9 +717,12 @@ export async function runWithRotatedGeminiKeys(env, taskFn, { model = '', now = 
       } else {
         lastNonAuthError = error;
       }
-      const canRotate = isKeyRotationEligibleError(error) || status === 503 || status === 500 || status === 502 || status === 504;
+      const isTransientServer = status === 500 || status === 502 || status === 503 || status === 504;
+      const canRotate = isKeyRotationEligibleError(error) || isTransientServer;
       if (isKeyRotationEligibleError(error)) {
         markGeminiKeyCooldown(apiKey, error, model, Date.now());
+      } else if (isTransientServer) {
+        clearPreferredKeyOnFailure(apiKey, model);
       }
       if (index < keysToTry.length - 1 && (canRotate || authError)) {
         continue;

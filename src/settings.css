@@ -541,12 +541,14 @@
   cursor: pointer;
   font-family: 'Roboto', -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
   font-size: 13px;
-  height: 40px;
-  padding: 0 16px;
+  min-height: 40px;
+  height: auto;
+  padding: 8px 16px;
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  max-width: 100%;
   transition: background-color .2s ease, box-shadow .2s ease;
 }
 .gsi-material-button:hover:not(:disabled) {
@@ -560,15 +562,19 @@
 .gsi-material-button-content-wrapper {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
 }
 .gsi-material-button-icon {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 .gsi-material-button-contents {
   font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
 }
 .connector-workspace-summary {
   display: flex;
@@ -601,6 +607,12 @@
   padding: 20px 12px;
   color: var(--muted);
   font-size: 13px;
+}
+@media (max-width: 600px) {
+  .connectors-row { padding: 12px; gap: 10px; }
+  .connectors-row-left { gap: 10px; }
+  .connector-live-box { padding: 12px; }
+  .connector-live-input { min-width: 0; width: 100%; }
 }
 
 

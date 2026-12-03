@@ -11,8 +11,7 @@ import {
   WORKER_INVALID_KEYS_ERROR_MESSAGE,
   WORKER_NO_KEYS_ERROR_MESSAGE,
   buildWorkerInvalidKeysError,
-  clearGeminiKeyFailureState,
-  clearModelQuotaExhausted,
+  clearModelShortCooldown,
   createGeminiClient,
   getErrorStatus,
   getGeminiApiKeys,
@@ -360,7 +359,7 @@ function clearCandidateModelQuota(tierConfig) {
     ...(Array.isArray(tierConfig?.fallbackModels) ? tierConfig.fallbackModels : [])
   ].filter(Boolean);
   for (const m of modelsToClear) {
-    clearModelQuotaExhausted(m);
+    clearModelShortCooldown(m);
   }
 }
 

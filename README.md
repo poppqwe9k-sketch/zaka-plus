@@ -1,16 +1,16 @@
-# ذكاء بلس | Zaka+
+# ذكاء بلس | Plus AI
 
-واجهة دردشة عربية RTL مبنية بـ React وVite. ينشرها Cloudflare Worker مع أصول Vite من `dist/` ومسار خادمي آمن لـ Gemini على `/api/chat`.
+واجهة دردشة عربية RTL مبنية بـ React وVite. ينشرها Cloudflare Worker مع أصول Vite من `dist/` ومسارات خادمية آمنة لـ Gemini على `/api/*`.
 
-## تشخيص HTTP 500 وإعادة المحاولة
+## تدوير المفاتيح والمعالجة الخلفية
 
-مسار `/api/chat` يقرأ `GEMINI_API_KEY` من Worker Secret، ويستخدم `GEMINI_MODEL` أو النموذج الافتراضي `gemini-3.8-flash`. عند HTTP 503 من النموذج الأساسي، يجري محاولة ثانية قصيرة ثم ينتقل إلى `GEMINI_FALLBACK_MODEL` (الافتراضي `gemini-3.5-flash-lite`). تعاد أخطاء Gemini برسالة واضحة، وأي استثناء غير متوقع في المعالج يتحول إلى JSON برسالة عربية وHTTP 502 بدلاً من خطأ Worker مبهم 500.
+تقرأ مسارات الخادم (`/api/chat` و`/api/agent` وغيرها) المفاتيح بالترتيب: `GEMINI_API_KEY` ثم `CUSTOM_GEMINI_KEY_1` إلى `CUSTOM_GEMINI_KEY_10`، مع تجاهل أي مفتاح غير معرّف أو فارغ وتذكّر آخر مفتاح نجح. عند استنفاد الحصة (`429` / `RESOURCE_EXHAUSTED`) أو وجود مفتاح غير صالح يتم التبديل تلقائياً إلى المفتاح التالي ثم الانتقال لنموذج `gemini-3.5-flash-lite` عند الحاجة.
 
 ## إعداد Cloudflare
 
-- خزّن `GEMINI_API_KEY` كـ Worker Secret.
-- اضبط اختيارياً `GEMINI_MODEL` و`GEMINI_FALLBACK_MODEL` و`GEMINI_API_BASE_URL` كـ runtime variables.
-- لا تستخدم متغيرات `VITE_*` للمفتاح لأنها تكشفه في ملفات المتصفح.
+- خزّن `GEMINI_API_KEY` والمفاتيح الاحتياطية `CUSTOM_GEMINI_KEY_1`..`CUSTOM_GEMINI_KEY_10` كـ Worker Secrets.
+- يمكنك ضبط `GEMINI_MODE` أو `GEMINI_MODEL` كمتغيرات تشغيل اختيارية (الافتراضي: `gemini-4-hydrogen` لوضع بلس بلاس و`gemini-3.5-flash-lite` لوضع بلس).
+- لا تستخدم متغيرات `VITE_*` لمفاتيح Gemini لأنها تنكشف في المتصفح.
 
 ## البناء والنشر
 
@@ -20,4 +20,4 @@ npm run build
 npx wrangler deploy
 ```
 
-ينشئ Vite الأصول في `dist/` ويقدمها Worker، بينما يعالج Worker طلبات `/api/chat` من جانب الخادم.
+ينشئ Vite الأصول في `dist/` ويقدمها Worker، بينما يعالج Worker طلبات `/api/*` من جانب الخادم.

@@ -139,3 +139,31 @@ test('POST /api/tts returns 400 when text is empty', async () => {
   const res = await onRequestPost({ request: req, env: { GEMINI_KEY_1: 'k1' } });
   assert.equal(res.status, 400);
 });
+
+test('POST /api/tts uses X-User-Gemini-Key override and returns 400 USER_KEY_INVALID on key auth failure', async () => {
+  const userKey = 'AIzaSyUserTtsOwnKey1234567890123456789';
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-User-Gemini-Key': userKey
+    },
+    body: JSON.stringify({ text: 'اختبار مفتاح المستخدم' })
+  });
+  let seenKey = '';
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyServerKeyShouldNotBeUsed123456789' },
+    generateFn: async ({ apiKey }) => {
+      seenKey = apiKey;
+      const err = new Error('API key not valid');
+      err.status = 400;
+      throw err;
+    }
+  });
+  assert.equal(seenKey, userKey);
+  assert.equal(res.status, 400);
+  const data = await res.json();
+  assert.equal(data.errorCode, 'USER_KEY_INVALID');
+});
+

@@ -1,11 +1,17 @@
 import {
+  USER_KEY_INVALID_ERROR_MESSAGE,
   createGeminiClient,
   extractKeysFromRawValue,
   getErrorStatus,
   getGeminiApiKeys,
   isAuthKeyError,
+  isKeyRotationEligibleError,
   isQuotaExhaustedError,
-  sanitizeSecretFromErrorMessage
+  isUsingUserGeminiKey,
+  markGeminiKeyCooldown,
+  rememberSuccessfulGeminiKey,
+  sanitizeSecretFromErrorMessage,
+  withUserGeminiKey
 } from '../lib/geminiKeys.js';
 import {
   DEFAULT_IMAGE_TO_VIDEO_PROMPT,
@@ -21,7 +27,7 @@ import {
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type'
+  'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key'
 };
 
 const VIDEO_NO_KEY_MESSAGE = 'تعذر تشغيل توليد الفيديو: لا يوجد مفتاح API مهيأ لهذا المسار.';
@@ -32,16 +38,21 @@ function json(payload, status = 200) {
     status,
     headers: {
       ...CORS_HEADERS,
+      'Cache-Control': 'no-store',
       'Content-Type': 'application/json; charset=utf-8'
     }
   });
 }
 
 export function getPrioritizedVideoApiKeys(env) {
-  const source = env && typeof env === 'object'
+  if (isUsingUserGeminiKey(env)) {
+    return getGeminiApiKeys(env);
+  }
+  const hasExplicitEnv = env !== undefined && env !== null;
+  const source = hasExplicitEnv && typeof env === 'object'
     ? env
     : (typeof process !== 'undefined' && process.env ? process.env : {});
-  const procEnv = typeof process !== 'undefined' && process.env ? process.env : {};
+  const procEnv = !hasExplicitEnv && typeof process !== 'undefined' && process.env ? process.env : {};
 
   const paidPrimaryKeys = [
     ...extractKeysFromRawValue(source.GEMINI_API_KEY),
@@ -101,12 +112,23 @@ async function runWithPrioritizedVideoKeys(env, taskFn) {
   for (let i = 0; i < keys.length; i += 1) {
     const apiKey = keys[i];
     try {
-      return await taskFn(apiKey);
+      const result = await taskFn(apiKey);
+      rememberSuccessfulGeminiKey(apiKey, VIDEO_MODEL_ID);
+      return result;
     } catch (error) {
       lastError = error;
       const status = getErrorStatus(error);
-      if (i < keys.length - 1 && (status === 400 || status === 401 || status === 403 || status === 429 || status >= 500)) {
+      if (isKeyRotationEligibleError(error)) {
+        markGeminiKeyCooldown(apiKey, error, VIDEO_MODEL_ID, Date.now());
+      }
+      if (i < keys.length - 1 && (status === 400 || status === 401 || status === 403 || status === 429 || status >= 500 || isAuthKeyError(error) || isQuotaExhaustedError(error))) {
         continue;
+      }
+      if (isUsingUserGeminiKey(env) && (isAuthKeyError(error) || isQuotaExhaustedError(error))) {
+        const userKeyErr = new Error(USER_KEY_INVALID_ERROR_MESSAGE);
+        userKeyErr.status = 400;
+        userKeyErr.userKeyInvalid = true;
+        throw userKeyErr;
       }
       throw error;
     }
@@ -126,7 +148,7 @@ function decodeBase64ToBytes(base64) {
   return bytes;
 }
 
-export async function handleVideo(request, env, deps = {}) {
+export async function handleVideo(request, rawEnv, deps = {}) {
   const {
     createInteractionFn = null,
     getInteractionFn = null,
@@ -136,6 +158,7 @@ export async function handleVideo(request, env, deps = {}) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+  const env = withUserGeminiKey(request, rawEnv);
 
   if (request.method === 'POST') {
     let body;
@@ -200,6 +223,9 @@ export async function handleVideo(request, env, deps = {}) {
         duration
       }, 202);
     } catch (error) {
+      if (error?.userKeyInvalid) {
+        return json({ ok: false, errorCode: 'USER_KEY_INVALID', error: USER_KEY_INVALID_ERROR_MESSAGE }, 400);
+      }
       if (error?.noKeys) {
         return json({ ok: false, errorCode: 'PAID_API_KEY_MISSING', error: VIDEO_NO_KEY_MESSAGE }, 502);
       }
@@ -311,6 +337,9 @@ export async function handleVideo(request, env, deps = {}) {
 
       return json({ ok: false, error: 'لم يتم العثور على بيانات الفيديو.' }, 502);
     } catch (error) {
+      if (error?.userKeyInvalid) {
+        return json({ ok: false, errorCode: 'USER_KEY_INVALID', error: USER_KEY_INVALID_ERROR_MESSAGE }, 400);
+      }
       if (error?.noKeys) {
         return json({ ok: false, errorCode: 'PAID_API_KEY_MISSING', error: VIDEO_NO_KEY_MESSAGE }, 502);
       }
