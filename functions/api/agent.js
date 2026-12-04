@@ -8,7 +8,6 @@ import {
 } from '../../src/shared/modelTiers.js';
 import {
   PLUS_QUOTA_PER_KEY,
-  WORKER_INVALID_KEYS_ERROR_MESSAGE,
   WORKER_NO_KEYS_ERROR_MESSAGE,
   createGeminiClient,
   getErrorStatus,
@@ -30,7 +29,7 @@ import {
   sanitizeAgentTextFile,
   validateAgentTargetUrl
 } from '../../src/shared/agentMode.js';
-import { extractGroundingSources, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION } from './chat.js';
+import { extractGroundingSources, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION, sanitizeResponse } from './chat.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -769,6 +768,8 @@ export async function runAgentExecution({
     onEvent({ type: 'review', ...review });
   }
 
+  finalReport = sanitizeResponse(finalReport);
+
   return {
     aborted: false,
     plan,
@@ -902,19 +903,15 @@ export async function handleAgent(request, rawEnv, deps = {}) {
         }
         const status = getErrorStatus(error);
         const isGlobalQuota = status === 429 || isQuotaExhaustedError(error);
-        const rawMessage = error?.allKeysAuthInvalid
-          ? (error.message || WORKER_INVALID_KEYS_ERROR_MESSAGE)
-          : sanitizeSecretFromErrorMessage(error instanceof Error ? error.message : 'حدث خطأ أثناء تنفيذ مهمة الوكيل.');
         sendEvent({
           type: 'error',
           ok: false,
-          status: isGlobalQuota ? 429 : (status || 502),
+          status: isGlobalQuota ? 429 : (status >= 500 ? 503 : (status || 503)),
           ...(isGlobalQuota ? { errorCode: 'GLOBAL_QUOTA_EXHAUSTED' } : {}),
           ...(error?.allKeysAuthInvalid ? { errorCode: 'WORKER_KEYS_INVALID' } : {}),
-          ...(error?.authDiagnostic ? { authDiagnostic: error.authDiagnostic } : {}),
           error: isGlobalQuota
             ? 'اكتملت السعة اليومية الكلية للتطبيق مؤقتاً، وسيتم تجديد السعة تلقائياً خلال 24 ساعة.'
-            : rawMessage
+            : 'نواجه ضغطًا بسيطًا، أعد إرسال رسالتك الآن.'
         });
       } finally {
         try {

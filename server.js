@@ -94,9 +94,11 @@ function mountFunctionHandler(routePath, handler) {
         return;
       }
       if (!res.headersSent) {
-        const rawErr = error instanceof Error ? error.message : 'حدث خطأ داخلي في الخادم.';
-        res.status(502).json({
-          error: sanitizeSecretFromErrorMessage(rawErr)
+        const rawErr = sanitizeSecretFromErrorMessage(error instanceof Error ? error.message : '');
+        const looksTechnical = !rawErr || rawErr.trim().startsWith('{') || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|Error\s*\d{3}/i.test(rawErr);
+        res.status(503).json({
+          ok: false,
+          error: looksTechnical ? 'نواجه ضغطًا بسيطًا، أعد المحاولة الآن.' : rawErr
         });
       } else if (!res.writableEnded) {
         res.end();

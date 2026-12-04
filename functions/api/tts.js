@@ -2,8 +2,8 @@ import {
   USER_KEY_INVALID_ERROR_MESSAGE,
   createGeminiClient,
   getErrorStatus,
+  isQuotaExhaustedError,
   runWithRotatedGeminiKeys,
-  sanitizeSecretFromErrorMessage,
   withUserGeminiKey
 } from '../lib/geminiKeys.js';
 import { prepareTextForSpeech } from '../../src/utils/voiceCall.js';
@@ -24,6 +24,8 @@ import {
 
 export const TTS_SINGLE_MODEL_ID = 'gemini-3.8-flash-lite-tts';
 export const TTS_DIALOGUE_MODEL_ID = 'gemini-3.8-flash-tts';
+export const TTS_QUOTA_ERROR_MESSAGE = 'خدمة الصوت تواجه ضغطًا مؤقتًا، أعد المحاولة بعد قليل.';
+export const TTS_BUSY_ERROR_MESSAGE = 'نواجه ضغطًا بسيطًا، تعذر توليد الصوت الآن.';
 const DIALOGUE_WRITER_MODEL_ID = 'gemini-3.5-flash-lite';
 const ALLOWED_VOICES = new Set(TTS_PRESET_VOICES.map((voice) => voice.id));
 
@@ -142,7 +144,9 @@ export async function onRequestPost({
       ? body.langCode.trim().slice(0, 12)
       : 'ar';
 
-    const targetModelId = dialogueMode ? TTS_DIALOGUE_MODEL_ID : TTS_SINGLE_MODEL_ID;
+    const candidateModels = dialogueMode
+      ? [TTS_DIALOGUE_MODEL_ID]
+      : [TTS_SINGLE_MODEL_ID, TTS_DIALOGUE_MODEL_ID];
 
     let dialogueTurns = null;
     let requestParts = [{ text: spokenText }];
@@ -182,99 +186,123 @@ export async function onRequestPost({
       };
     }
 
-    const ttsParams = {
-      model: targetModelId,
-      contents: [
-        {
-          role: 'user',
-          parts: requestParts
+    let result = null;
+    let usedModel = candidateModels[0];
+    let lastError = null;
+
+    for (let modelIndex = 0; modelIndex < candidateModels.length; modelIndex += 1) {
+      const currentModelId = candidateModels[modelIndex];
+      const ttsParams = {
+        model: currentModelId,
+        contents: [
+          {
+            role: 'user',
+            parts: requestParts
+          }
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig
         }
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig
-      }
-    };
+      };
 
-    const result = await runWithRotatedGeminiKeys(
-      env,
-      async ({ apiKey }) => {
-        if (wantsRawPcm) {
-          const invokeStream = typeof generateStreamFn === 'function'
-            ? () => generateStreamFn({ ...ttsParams, apiKey })
-            : (typeof generateFn === 'function'
-                ? null
-                : () => createGeminiClient(apiKey, { apiVersion: 'v1beta' }).models.generateContentStream(ttsParams));
+      try {
+        result = await runWithRotatedGeminiKeys(
+          env,
+          async ({ apiKey }) => {
+            if (wantsRawPcm) {
+              const invokeStream = typeof generateStreamFn === 'function'
+                ? () => generateStreamFn({ ...ttsParams, apiKey })
+                : (typeof generateFn === 'function'
+                    ? null
+                    : () => createGeminiClient(apiKey, { apiVersion: 'v1beta' }).models.generateContentStream(ttsParams));
 
-          if (invokeStream) {
-            const stream = await invokeStream();
-            const pcmChunks = [];
-            let detectedSampleRate = DEFAULT_TTS_SAMPLE_RATE;
+              if (invokeStream) {
+                const stream = await invokeStream();
+                const pcmChunks = [];
+                let detectedSampleRate = DEFAULT_TTS_SAMPLE_RATE;
 
-            for await (const chunk of stream) {
-              const inlineParts = extractInlineAudioParts(chunk);
-              for (const inlineData of inlineParts) {
-                detectedSampleRate = parseSampleRateFromMimeType(
-                  inlineData.mimeType || '',
-                  detectedSampleRate
-                );
-                const bytes = decodeBase64ToBytes(inlineData.data);
-                if (bytes.length > 0) {
-                  pcmChunks.push(isWavBuffer(bytes) ? stripWavHeader(bytes) : bytes);
+                for await (const chunk of stream) {
+                  const inlineParts = extractInlineAudioParts(chunk);
+                  for (const inlineData of inlineParts) {
+                    detectedSampleRate = parseSampleRateFromMimeType(
+                      inlineData.mimeType || '',
+                      detectedSampleRate
+                    );
+                    const bytes = decodeBase64ToBytes(inlineData.data);
+                    if (bytes.length > 0) {
+                      pcmChunks.push(isWavBuffer(bytes) ? stripWavHeader(bytes) : bytes);
+                    }
+                  }
+                }
+
+                if (pcmChunks.length > 0) {
+                  const mergedPcm = concatUint8Arrays(pcmChunks);
+                  return {
+                    audioBase64: encodeBytesToBase64(mergedPcm),
+                    mimeType: `audio/L16;codec=pcm;rate=${detectedSampleRate}`,
+                    sampleRate: detectedSampleRate
+                  };
                 }
               }
             }
 
-            if (pcmChunks.length > 0) {
-              const mergedPcm = concatUint8Arrays(pcmChunks);
+            const response = typeof generateFn === 'function'
+              ? await generateFn({ ...ttsParams, apiKey })
+              : await createGeminiClient(apiKey, { apiVersion: 'v1beta' }).models.generateContent(ttsParams);
+
+            const inlineParts = extractInlineAudioParts(response);
+            const inlineData = inlineParts[0];
+            if (!inlineData) {
+              throw new Error('لم يُرجع نموذج الصوت بيانات صوتية صالحة.');
+            }
+
+            if (wantsRawPcm) {
+              const detectedSampleRate = parseSampleRateFromMimeType(
+                inlineData.mimeType || '',
+                DEFAULT_TTS_SAMPLE_RATE
+              );
+              const rawBytes = decodeBase64ToBytes(inlineData.data);
+              const pcmBytes = isWavBuffer(rawBytes) ? stripWavHeader(rawBytes) : rawBytes;
               return {
-                audioBase64: encodeBytesToBase64(mergedPcm),
+                audioBase64: encodeBytesToBase64(pcmBytes),
                 mimeType: `audio/L16;codec=pcm;rate=${detectedSampleRate}`,
                 sampleRate: detectedSampleRate
               };
             }
-          }
+
+            return {
+              audioBase64: inlineData.data,
+              mimeType: inlineData.mimeType || 'audio/wav',
+              sampleRate: parseSampleRateFromMimeType(inlineData.mimeType || '', DEFAULT_TTS_SAMPLE_RATE)
+            };
+          },
+          { model: currentModelId }
+        );
+        usedModel = currentModelId;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (err?.userKeyInvalid) {
+          throw err;
         }
-
-        const response = typeof generateFn === 'function'
-          ? await generateFn({ ...ttsParams, apiKey })
-          : await createGeminiClient(apiKey, { apiVersion: 'v1beta' }).models.generateContent(ttsParams);
-
-        const inlineParts = extractInlineAudioParts(response);
-        const inlineData = inlineParts[0];
-        if (!inlineData) {
-          throw new Error('لم يُرجع نموذج الصوت بيانات صوتية صالحة.');
+        if (modelIndex < candidateModels.length - 1) {
+          continue;
         }
+        throw err;
+      }
+    }
 
-        if (wantsRawPcm) {
-          const detectedSampleRate = parseSampleRateFromMimeType(
-            inlineData.mimeType || '',
-            DEFAULT_TTS_SAMPLE_RATE
-          );
-          const rawBytes = decodeBase64ToBytes(inlineData.data);
-          const pcmBytes = isWavBuffer(rawBytes) ? stripWavHeader(rawBytes) : rawBytes;
-          return {
-            audioBase64: encodeBytesToBase64(pcmBytes),
-            mimeType: `audio/L16;codec=pcm;rate=${detectedSampleRate}`,
-            sampleRate: detectedSampleRate
-          };
-        }
-
-        return {
-          audioBase64: inlineData.data,
-          mimeType: inlineData.mimeType || 'audio/wav',
-          sampleRate: parseSampleRateFromMimeType(inlineData.mimeType || '', DEFAULT_TTS_SAMPLE_RATE)
-        };
-      },
-      { model: targetModelId }
-    );
+    if (!result) {
+      throw lastError || new Error(TTS_BUSY_ERROR_MESSAGE);
+    }
 
     return json({
       ok: true,
       audioBase64: result.audioBase64,
       mimeType: result.mimeType,
       sampleRate: result.sampleRate,
-      model: targetModelId,
+      model: usedModel,
       voiceName,
       secondVoiceName: dialogueMode ? secondVoiceName : null,
       dialogueMode,
@@ -288,14 +316,13 @@ export async function onRequestPost({
         error: USER_KEY_INVALID_ERROR_MESSAGE
       }, 400);
     }
-    const rawMsg = error instanceof Error ? error.message : 'تعذر توليد الصوت حالياً.';
     const rawStatus = getErrorStatus(error);
-    const status = rawStatus === 400 || rawStatus === 401 || rawStatus === 403 || rawStatus === 429
-      ? rawStatus
-      : 502;
+    const isQuota = rawStatus === 429 || isQuotaExhaustedError(error);
+    const status = isQuota ? 429 : (rawStatus === 400 ? 400 : 503);
     return json({
       ok: false,
-      error: sanitizeSecretFromErrorMessage(rawMsg)
+      errorCode: isQuota ? 'TTS_QUOTA_EXHAUSTED' : 'TTS_UNAVAILABLE',
+      error: isQuota ? TTS_QUOTA_ERROR_MESSAGE : TTS_BUSY_ERROR_MESSAGE
     }, status);
   }
 }

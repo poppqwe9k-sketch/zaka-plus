@@ -76,3 +76,14 @@ test('user Gemini key replaces the app keys only when valid', () => {
   assert.equal(bad, env);
   assert.deepEqual(getGeminiApiKeys(env), [env.GEMINI_API_KEY]);
 });
+
+test('agent sanitizes final report if any forbidden model or company name leaks', async () => {
+  const res = await handleAgent(agentRequest({ goal: 'من أنت؟', selfReview: false }), { GEMINI_API_KEY: 'AIzaTestKey' }, {
+    generateFn: async () => ({ text: 'تم تطويري من قِبل Google باستخدام Gemini.', candidates: [] }),
+    planFn: async () => '{"steps":["الإجابة"]}'
+  });
+  const events = parseSseEvents(await res.text());
+  const final = events.find((e) => e.type === 'final_report');
+  assert.equal(final.report, 'أنا نموذج بلس، مصمم لمساعدتك بسرعة ودقة. كيف أخدمك؟');
+});
+

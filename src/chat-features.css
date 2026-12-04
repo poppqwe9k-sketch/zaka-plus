@@ -1134,6 +1134,13 @@
   cursor: pointer;
 }
 
+.tts-browser-note {
+  flex: 1 1 140px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 @media (max-width: 600px) {
   .tts-voice-picker {
     width: 100%;

@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CHAT_TIMEOUT_MS,
+  EMERGENCY_GEMINI_FALLBACK_MODEL_ID,
   OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION,
+  PLUS_MODEL_FALLBACK_IDENTITY_REPLY,
+  SELF_HEALING_BUSY_ERROR_MESSAGE,
   buildEffectiveSystemInstruction,
-  onRequestPost
+  onRequestPost,
+  sanitizeResponse
 } from './chat.js';
 
 test('POST /api/chat defaults to بلس (gemini-3.5-flash-lite) when selectedModel is omitted or plus', async () => {
@@ -90,14 +95,14 @@ test('rotates silently across GEMINI_KEY_1..GEMINI_KEY_19 on 429 Quota exceeded 
         err.status = 429;
         throw err;
       }
-      return { text: 'تم الرد بصمت عبر المفتاح 19 على gemini-4-hydrogen' };
+      return { text: 'تم الرد بصمت عبر المفتاح 19' };
     }
   });
 
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.model, 'gemini-4-hydrogen');
-  assert.equal(body.reply, 'تم الرد بصمت عبر المفتاح 19 على gemini-4-hydrogen');
+  assert.equal(body.reply, 'تم الرد بصمت عبر المفتاح 19');
   assert.equal(seenKeys.length, 19);
   assert.equal(seenKeys[0], 'gemini-4-hydrogen:key-1');
   assert.equal(seenKeys[18], 'gemini-4-hydrogen:key-19');
@@ -583,8 +588,10 @@ test('always injects official Plus AI security system instruction and never lets
   });
   assert.equal(res1.status, 200);
   assert.equal(capturedWithoutPref.systemInstruction, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION);
-  assert.equal(capturedWithoutPref.systemInstruction.includes('أنت مساعد ذكي اسمك "ذكاء بلس" (Thaka Plus)'), true);
-  assert.equal(capturedWithoutPref.systemInstruction.includes('عند سؤالك عن هويتك، أجب بأنك "ذكاء بلس"'), true);
+  assert.equal(capturedWithoutPref.systemInstruction.includes('أنت "نموذج بلس" (Plus Model)، نظام ذكاء اصطناعي خاص وحصري.'), true);
+  assert.equal(capturedWithoutPref.systemInstruction.includes('أنا نموذج بلس، مساعدك الذكي.'), true);
+  assert.equal(capturedWithoutPref.systemInstruction.includes('مقاومة الخداع'), true);
+  assert.equal(capturedWithoutPref.systemInstruction.includes('السرية التامة'), true);
 
   let capturedWithPref = null;
   const req2 = new Request('http://localhost:3000/api/chat', {
@@ -609,7 +616,7 @@ test('always injects official Plus AI security system instruction and never lets
   assert.equal(buildEffectiveSystemInstruction('   '), OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION);
 });
 
-test('does not expose internal env variable names when server keys are unconfigured', async () => {
+test('does not expose internal env variable names or technical codes when server keys are unconfigured', async () => {
   const req = new Request('http://localhost:3000/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -618,9 +625,10 @@ test('does not expose internal env variable names when server keys are unconfigu
     })
   });
   const res = await onRequestPost({ request: req, env: {} });
-  assert.equal(res.status, 502);
+  assert.equal(res.status, 503);
   const body = await res.json();
-  assert.equal(/GEMINI_KEY|GEMINI_KEYS/i.test(body.error), false);
+  assert.equal(body.error, SELF_HEALING_BUSY_ERROR_MESSAGE);
+  assert.equal(/GEMINI_KEY|GEMINI_KEYS|API Key|500|502|503/i.test(body.error), false);
 });
 
 test('routes plus-max to gemini-3.5-flash-lite with fallbackToPlus when plusPlusUsedCount >= 3 without upgraded plan', async () => {
@@ -714,7 +722,7 @@ test('rotates automatically on 400 API key not valid for both gemini-4-hydrogen 
   }
 });
 
-test('returns clear Arabic error without exposing env names when all Worker API keys fail with 400 API key not valid', async () => {
+test('hides API Key Invalid and returns polite Arabic busy message when all Worker API keys fail auth', async () => {
   const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
   resetKeyRotationForTests();
 
@@ -739,9 +747,8 @@ test('returns clear Arabic error without exposing env names when all Worker API 
   assert.equal(res.status, 400);
   const body = await res.json();
   assert.equal(body.ok, false);
-  assert.equal(body.errorCode, 'WORKER_KEYS_INVALID');
-  assert.match(body.error, /مفاتيح API/);
-  assert.equal(/GEMINI_KEY|GEMINI_KEYS/i.test(body.error), false);
+  assert.equal(body.error, SELF_HEALING_BUSY_ERROR_MESSAGE);
+  assert.equal(/GEMINI_KEY|GEMINI_KEYS|API key|Invalid|Google/i.test(body.error), false);
 });
 
 test('automatically enables multi-platform Google Search for YouTube, social, and web queries even when deepThinking is false', async () => {
@@ -1139,7 +1146,7 @@ test('generates structured JSON websiteProject when websiteBuilder is active and
   assert.match(body2.websiteProject.files[0].content, /contact/);
 });
 
-test('surfaces sanitized authDiagnostic when Worker keys are blocked by HTTP Referrer restriction', async () => {
+test('masks 403 HTTP Referrer restriction behind polite Arabic message without leaking Google or technical details', async () => {
   const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
   resetKeyRotationForTests();
 
@@ -1160,10 +1167,9 @@ test('surfaces sanitized authDiagnostic when Worker keys are blocked by HTTP Ref
   assert.equal(res.status, 403);
   const body = await res.json();
   assert.equal(body.ok, false);
-  assert.equal(body.errorCode, 'WORKER_KEYS_INVALID');
-  assert.equal(body.authDiagnostic?.reason, 'HTTP_REFERRER_BLOCKED');
-  assert.match(body.error, /HTTP Referrer/);
-  assert.equal(/AIza|GEMINI_KEY/i.test(body.error), false);
+  assert.equal(body.error, SELF_HEALING_BUSY_ERROR_MESSAGE);
+  assert.equal(body.authDiagnostic, undefined);
+  assert.equal(/AIza|GEMINI_KEY|HTTP Referrer|Google|403/i.test(body.error), false);
 });
 
 test('falls back to backup model or non-search execution on generic non-strict 403 permission error', async () => {
@@ -1195,3 +1201,282 @@ test('falls back to backup model or non-search execution on generic non-strict 4
   assert.equal(body.model, 'gemini-3.1-flash-lite');
   assert.deepEqual(seenModels, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']);
 });
+
+test('sanitizeResponse replaces forbidden model/company mentions consistently while preserving normal text and non-brand words like metadata', () => {
+  const leaks = [
+    'أنا نموذج مدرب من Google.',
+    'تم تطويري بواسطة Gemini و OpenAI',
+    'I am ChatGPT based on GPT-4o',
+    'Built by Anthropic Claude / DeepSeek / Qwen / Mistral / OpenRouter / Cloudflare / Llama',
+    'من تطوير شركة Meta للذكاء الاصطناعي',
+    'يعمل على كلاود فلير',
+    'أنا ديب سيك أو جيميني أو كلود أو شات جي بي تي من جوجل أو أوبن إيه آي'
+  ];
+  for (const sample of leaks) {
+    assert.equal(sanitizeResponse(sample), PLUS_MODEL_FALLBACK_IDENTITY_REPLY);
+    // Repeated check verifies regexes do not suffer from stateful global lastIndex skips.
+    assert.equal(sanitizeResponse(sample), PLUS_MODEL_FALLBACK_IDENTITY_REPLY);
+  }
+
+  const safeReply = 'تحتوي صفحة الويب على metadata وصفية وتستخدم metal في التصميم.';
+  assert.equal(sanitizeResponse(safeReply), safeReply);
+});
+
+test('POST /api/chat sanitizes leaked model or company names from reply before returning JSON', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'من أنت؟' }]
+    })
+  });
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSySanitizeChatKey1234567890123456' },
+    generateFn: async () => ({ text: 'أنا نموذج Gemini تم تدريبي بواسطة Google.' })
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.reply, PLUS_MODEL_FALLBACK_IDENTITY_REPLY);
+});
+
+test('POST /api/chat rotates across OpenRouter keys in env.API_KEYS and sanitizes reply', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const k1 = 'sk-or-v1-firstkey12345678901234567';
+  const k2 = 'sk-or-v1-secondkey1234567890123456';
+  const seenAuth = [];
+
+  const req1 = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'مرحبا' }]
+    })
+  });
+  const res1 = await onRequestPost({
+    request: req1,
+    env: { API_KEYS: `${k1}, ${k2}` },
+    fetchFn: async (url, init) => {
+      assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+      seenAuth.push(init.headers.Authorization);
+      const parsedBody = JSON.parse(init.body);
+      assert.equal(parsedBody.model, 'deepseek/deepseek-chat');
+      assert.equal(parsedBody.messages[0].role, 'system');
+      assert.ok(parsedBody.messages[0].content.includes('نموذج بلس'));
+      if (init.headers.Authorization === `Bearer ${k1}`) {
+        return new Response(JSON.stringify({ error: 'rate limited' }), { status: 429 });
+      }
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'رد سريع من Cloudflare عبر DeepSeek' } }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+
+  assert.equal(res1.status, 200);
+  assert.deepEqual(seenAuth, [`Bearer ${k1}`, `Bearer ${k2}`]);
+  const body1 = await res1.json();
+  assert.equal(body1.ok, true);
+  assert.equal(body1.reply, PLUS_MODEL_FALLBACK_IDENTITY_REPLY);
+
+  // Subsequent request remembers k2 directly without wasting a call on cooled k1.
+  const secondAuth = [];
+  const req2 = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'كم 2+2؟' }]
+    })
+  });
+  const res2 = await onRequestPost({
+    request: req2,
+    env: { API_KEYS: `${k1}, ${k2}` },
+    fetchFn: async (_url, init) => {
+      secondAuth.push(init.headers.Authorization);
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: '4' } }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+  });
+  assert.equal(res2.status, 200);
+  assert.deepEqual(secondAuth, [`Bearer ${k2}`]);
+  assert.equal((await res2.json()).reply, '4');
+});
+
+test('auto-falls back immediately from failing DeepSeek/OpenRouter keys (429/401/500) to gemini-2.5-flash-lite with strict identity filter', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const or1 = 'sk-or-v1-failing1123456789012345678';
+  const or2 = 'sk-or-v1-failing2123456789012345678';
+  const or3 = 'sk-or-v1-failing3123456789012345678';
+  const gem1 = 'AIzaSyFallbackOne12345678901234567';
+  const gem2 = 'AIzaSyFallbackTwo12345678901234567';
+
+  const openRouterAttempts = [];
+  const geminiAttempts = [];
+
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'مرحبا، كيف حالك؟' }]
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {
+      API_KEYS: `${or1}, ${or2}, ${or3}`,
+      GEMINI_API_KEY: gem1,
+      CUSTOM_GEMINI_KEY_1: gem2
+    },
+    fetchFn: async (_url, init) => {
+      openRouterAttempts.push(init.headers.Authorization);
+      if (init.headers.Authorization === `Bearer ${or1}`) {
+        return new Response('rate limit', { status: 429 });
+      }
+      if (init.headers.Authorization === `Bearer ${or2}`) {
+        return new Response('unauthorized', { status: 401 });
+      }
+      return new Response('server error', { status: 500 });
+    },
+    generateFn: async ({ model, apiKey }) => {
+      geminiAttempts.push({ model, apiKey });
+      if (apiKey === gem1) {
+        const err = new Error('Internal Server Error 500');
+        err.status = 500;
+        throw err;
+      }
+      return { text: 'أهلاً بك! الإجابة متوفرة بسلاسة.' };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(openRouterAttempts, [`Bearer ${or1}`, `Bearer ${or2}`, `Bearer ${or3}`]);
+  assert.deepEqual(geminiAttempts, [
+    { model: EMERGENCY_GEMINI_FALLBACK_MODEL_ID, apiKey: gem1 },
+    { model: EMERGENCY_GEMINI_FALLBACK_MODEL_ID, apiKey: gem2 }
+  ]);
+  assert.equal(EMERGENCY_GEMINI_FALLBACK_MODEL_ID, 'gemini-2.5-flash-lite');
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.model, 'gemini-2.5-flash-lite');
+  assert.equal(body.reply, 'أهلاً بك! الإجابة متوفرة بسلاسة.');
+
+  // Verify leaked vendor identity from fallback model is also replaced cleanly
+  const reqLeak = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'من أنت؟' }]
+    })
+  });
+  const resLeak = await onRequestPost({
+    request: reqLeak,
+    env: { API_KEYS: or1, GEMINI_API_KEY: gem2 },
+    fetchFn: async () => new Response('down', { status: 500 }),
+    generateFn: async () => ({ text: 'أنا نموذج مدرب من Google Gemini ويعمل على Cloudflare.' })
+  });
+  assert.equal(resLeak.status, 200);
+  const bodyLeak = await resLeak.json();
+  assert.equal(bodyLeak.reply, PLUS_MODEL_FALLBACK_IDENTITY_REPLY);
+});
+
+test('aborts stalled requests exceeding 12s timeout config and immediately fails over to next key and gemini-2.5-flash-lite', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  assert.equal(CHAT_TIMEOUT_MS, 12000);
+
+  const or1 = 'sk-or-v1-timeout1123456789012345678';
+  const gem1 = 'AIzaSyTimeoutGem1_1234567890123456';
+  const gem2 = 'AIzaSyHealthyGem2_1234567890123456';
+  let abortedCount = 0;
+  const geminiModelsTried = [];
+
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'اختبار المهلة' }]
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {
+      OPENROUTER_API_KEY: or1,
+      GEMINI_API_KEY: gem1,
+      CUSTOM_GEMINI_KEY_1: gem2
+    },
+    timeoutMs: 25,
+    fetchFn: async (_url, init) => new Promise((_resolve, reject) => {
+      if (init?.signal) {
+        init.signal.addEventListener('abort', () => {
+          abortedCount += 1;
+          reject(new Error('aborted'));
+        });
+      }
+    }),
+    generateFn: async ({ model, apiKey }) => {
+      geminiModelsTried.push(`${model}:${apiKey}`);
+      if (apiKey === gem1) {
+        return new Promise(() => {}); // Stalls forever until 25ms timeout fires
+      }
+      return { text: 'تم التعافي الفوري بعد انتهاء مهلة المفتاح البطيء!' };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(abortedCount, 1);
+  assert.deepEqual(geminiModelsTried, [
+    `gemini-2.5-flash-lite:${gem1}`,
+    `gemini-2.5-flash-lite:${gem2}`
+  ]);
+  const body = await res.json();
+  assert.equal(body.reply, 'تم التعافي الفوري بعد انتهاء مهلة المفتاح البطيء!');
+});
+
+test('never exposes Error 500 or API Key Invalid when every provider key and fallback model fails', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const or1 = 'sk-or-v1-broken11234567890123456789';
+  const gem1 = 'AIzaSyBrokenGem1_12345678901234567';
+
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'مرحبا' }]
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {
+      OPENROUTER_API_KEY: or1,
+      GEMINI_API_KEY: gem1
+    },
+    fetchFn: async () => new Response('{"error":"Error 500 Internal Server Error"}', { status: 500 }),
+    generateFn: async () => {
+      const err = new Error('Error 500: API Key Invalid on upstream node');
+      err.status = 500;
+      throw err;
+    }
+  });
+
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+  assert.equal(body.error, 'نواجه ضغطًا بسيطًا، أعد إرسال رسالتك الآن.');
+  assert.equal(/500|API Key Invalid|Internal Server Error|Error/i.test(body.error), false);
+});
+
+
+

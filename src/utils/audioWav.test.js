@@ -7,6 +7,7 @@ import {
   decodeBase64ToBytes,
   encodeBytesToBase64,
   encodePcm16ToWavBytes,
+  formatFriendlyTtsError,
   isWavBuffer,
   parseDialogueScriptLines,
   parseSampleRateFromMimeType,
@@ -72,4 +73,20 @@ test('parseDialogueScriptLines and buildFallbackDialogueTurns guarantee two dist
   assert.equal(fallback[0].speaker, 'Speaker1');
   assert.equal(fallback[1].speaker, 'Speaker2');
   assert.deepEqual(decodeBase64ToBytes(''), new Uint8Array(0));
+});
+
+test('formatFriendlyTtsError masks raw Google 429 JSON and technical error strings', () => {
+  const fallback = 'تعذر توليد الصوت حالياً.';
+  assert.equal(
+    formatFriendlyTtsError('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}', fallback),
+    fallback
+  );
+  assert.equal(
+    formatFriendlyTtsError('Quota exceeded for service generativelanguage.googleapis.com project_number:156836376714', fallback),
+    fallback
+  );
+  assert.equal(
+    formatFriendlyTtsError('خدمة الصوت تواجه ضغطًا مؤقتًا، أعد المحاولة بعد قليل.', fallback),
+    'خدمة الصوت تواجه ضغطًا مؤقتًا، أعد المحاولة بعد قليل.'
+  );
 });

@@ -361,13 +361,14 @@ export async function onRequestPost({
     });
     return json(result, 200);
   } catch (error) {
-    const status = typeof error?.status === 'number' && error.status >= 400 ? error.status : 502;
-    const message = error instanceof Error ? sanitizeSecretFromErrorMessage(error.message) : 'تعذر توليد الصورة.';
+    const status = typeof error?.status === 'number' && error.status >= 400 ? error.status : 503;
+    const rawMsg = error instanceof Error ? sanitizeSecretFromErrorMessage(error.message) : '';
+    const isTechnical = !rawMsg || rawMsg.trim().startsWith('{') || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|Error\s*\d{3}/i.test(rawMsg);
     return json(
       {
-        error: message
+        error: isTechnical ? 'نواجه ضغطًا بسيطًا، تعذر توليد الصورة الآن.' : rawMsg
       },
-      status
+      status >= 500 ? 503 : status
     );
   }
 }

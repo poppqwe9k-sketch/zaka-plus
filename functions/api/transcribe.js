@@ -2,12 +2,13 @@ import {
   USER_KEY_INVALID_ERROR_MESSAGE,
   createGeminiClient,
   getErrorStatus,
+  isQuotaExhaustedError,
   runWithRotatedGeminiKeys,
-  sanitizeSecretFromErrorMessage,
   withUserGeminiKey
 } from '../lib/geminiKeys.js';
 
 const TRANSCRIBE_MODEL_ID = 'gemini-3.5-transcribe';
+const TRANSCRIBE_FALLBACK_MODEL_ID = 'gemini-3.5-flash-lite';
 const MAX_AUDIO_BASE64_LEN = Math.ceil(8 * 1024 * 1024 * 4 / 3);
 
 const CORS_HEADERS = {
@@ -52,25 +53,47 @@ export async function onRequestPost({
       return json({ error: 'حجم المقطع الصوتي يتجاوز الحد المسموح.' }, 400);
     }
 
-    const transcript = await runWithRotatedGeminiKeys(
-      env,
-      async ({ apiKey }) => {
-        const ai = createGeminiClient(apiKey);
-        const response = await ai.models.generateContent({
-          model: TRANSCRIBE_MODEL_ID,
-          contents: {
-            parts: [
-              { inlineData: { mimeType, data: audioBase64 } },
-              { text: 'Transcribe the spoken audio accurately in its original language. Return only the transcription text without extra commentary.' }
-            ]
-          }
-        });
-        return typeof response?.text === 'string' ? response.text.trim() : '';
-      },
-      { model: TRANSCRIBE_MODEL_ID }
-    );
+    const candidateModels = [TRANSCRIBE_MODEL_ID, TRANSCRIBE_FALLBACK_MODEL_ID];
+    let transcript = '';
+    let usedModel = TRANSCRIBE_MODEL_ID;
+    let lastError = null;
 
-    return json({ text: transcript, model: TRANSCRIBE_MODEL_ID });
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const modelId = candidateModels[i];
+      try {
+        transcript = await runWithRotatedGeminiKeys(
+          env,
+          async ({ apiKey }) => {
+            const ai = createGeminiClient(apiKey);
+            const response = await ai.models.generateContent({
+              model: modelId,
+              contents: {
+                parts: [
+                  { inlineData: { mimeType, data: audioBase64 } },
+                  { text: 'Transcribe the spoken audio accurately in its original language. Return only the transcription text without extra commentary.' }
+                ]
+              }
+            });
+            return typeof response?.text === 'string' ? response.text.trim() : '';
+          },
+          { model: modelId }
+        );
+        usedModel = modelId;
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (err?.userKeyInvalid || i >= candidateModels.length - 1) {
+          throw err;
+        }
+      }
+    }
+
+    if (lastError) {
+      throw lastError;
+    }
+
+    return json({ text: transcript, model: usedModel });
   } catch (error) {
     if (error?.userKeyInvalid) {
       return json({
@@ -79,14 +102,14 @@ export async function onRequestPost({
         error: USER_KEY_INVALID_ERROR_MESSAGE
       }, 400);
     }
-    const rawMsg = error instanceof Error ? error.message : 'تعذر تفريغ الصوت حالياً.';
     const rawStatus = getErrorStatus(error);
-    const status = rawStatus === 400 || rawStatus === 401 || rawStatus === 403 || rawStatus === 429
-      ? rawStatus
-      : 502;
+    const isQuota = rawStatus === 429 || isQuotaExhaustedError(error);
+    const status = isQuota ? 429 : (rawStatus === 400 ? 400 : 503);
     return json({
       ok: false,
-      error: sanitizeSecretFromErrorMessage(rawMsg)
+      error: isQuota
+        ? 'خدمة تفريغ الصوت تواجه ضغطًا مؤقتًا، أعد المحاولة بعد قليل.'
+        : 'نواجه ضغطًا بسيطًا، تعذر تفريغ الصوت الآن.'
     }, status);
   }
 }

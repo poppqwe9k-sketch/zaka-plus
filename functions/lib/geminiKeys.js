@@ -16,6 +16,7 @@ export const WORKER_INVALID_KEYS_ERROR_MESSAGE = 'مفاتيح API في إعدا
 const QUOTA_COOLDOWN_MS = 15 * 1000;
 const AUTH_COOLDOWN_MS = 10 * 60 * 1000;
 const GOOGLE_API_KEY_PATTERN = /^AIza[0-9A-Za-z_-]{20,}$/;
+export const OPENROUTER_KEY_PATTERN = /^sk-or-(?:v1-)?[0-9A-Za-z_-]{16,}$/i;
 const PLACEHOLDER_KEYS = new Set([
   'replace-with-your-private-key',
   'your_api_key',
@@ -39,6 +40,8 @@ const INVALID_AUTH_KEYS = new Set();
 const QUOTA_EXHAUSTED_KEYS_BY_MODEL = new Map();
 const LAST_SUCCESSFUL_KEY_BY_MODEL = new Map();
 let lastSuccessfulGlobalKey = '';
+const OPENROUTER_COOLDOWN = new Map();
+let lastSuccessfulOpenRouterKey = '';
 
 export function resetKeyRotationForTests() {
   MODEL_QUOTA_COOLDOWN.clear();
@@ -47,6 +50,8 @@ export function resetKeyRotationForTests() {
   QUOTA_EXHAUSTED_KEYS_BY_MODEL.clear();
   LAST_SUCCESSFUL_KEY_BY_MODEL.clear();
   lastSuccessfulGlobalKey = '';
+  OPENROUTER_COOLDOWN.clear();
+  lastSuccessfulOpenRouterKey = '';
 }
 
 function getCooldownMapKey(apiKey, model = '') {
@@ -282,6 +287,7 @@ export function getGeminiApiKeys(env) {
     const extracted = extractKeysFromRawValue(rawVal);
     for (const cleanKey of extracted) {
       if (!cleanKey || seen.has(cleanKey)) continue;
+      if (OPENROUTER_KEY_PATTERN.test(cleanKey)) continue;
       seen.add(cleanKey);
       keys.push(cleanKey);
     }
@@ -291,6 +297,154 @@ export function getGeminiApiKeys(env) {
   const googleKeys = keys.filter((key) => GOOGLE_API_KEY_PATTERN.test(key));
   const otherKeys = keys.filter((key) => !GOOGLE_API_KEY_PATTERN.test(key));
   return googleKeys.length > 0 ? [...googleKeys, ...otherKeys] : keys;
+}
+
+export function getOpenRouterApiKeys(env) {
+  const hasExplicitEnv = env !== undefined && env !== null;
+  const source = hasExplicitEnv && typeof env === 'object'
+    ? env
+    : (typeof process !== 'undefined' && process.env ? process.env : {});
+  const envFallback = !hasExplicitEnv && typeof process !== 'undefined' && process.env ? process.env : {};
+
+  const explicitOpenRouterValues = [
+    source.OPENROUTER_API_KEY ?? envFallback.OPENROUTER_API_KEY,
+    source.OPENROUTER_API_KEYS ?? envFallback.OPENROUTER_API_KEYS,
+    source.OPENROUTER_KEY ?? envFallback.OPENROUTER_KEY,
+    source.OPENROUTER_KEYS ?? envFallback.OPENROUTER_KEYS,
+    source.OPENROUTER_KEY_1 ?? envFallback.OPENROUTER_KEY_1,
+    source.OPENROUTER_KEY_2 ?? envFallback.OPENROUTER_KEY_2,
+    source.OPENROUTER_KEY_3 ?? envFallback.OPENROUTER_KEY_3,
+    source.OPENROUTER_KEY_4 ?? envFallback.OPENROUTER_KEY_4,
+    source.OPENROUTER_KEY_5 ?? envFallback.OPENROUTER_KEY_5,
+    source.OPENROUTER_KEY_6 ?? envFallback.OPENROUTER_KEY_6,
+    source.OPENROUTER_KEY_7 ?? envFallback.OPENROUTER_KEY_7,
+    source.OPENROUTER_KEY_8 ?? envFallback.OPENROUTER_KEY_8,
+    source.OPENROUTER_KEY_9 ?? envFallback.OPENROUTER_KEY_9,
+    source.OPENROUTER_KEY_10 ?? envFallback.OPENROUTER_KEY_10,
+    source.OPENROUTER_API_KEY_1 ?? envFallback.OPENROUTER_API_KEY_1,
+    source.OPENROUTER_API_KEY_2 ?? envFallback.OPENROUTER_API_KEY_2,
+    source.OPENROUTER_API_KEY_3 ?? envFallback.OPENROUTER_API_KEY_3,
+    source.OPENROUTER_API_KEY_4 ?? envFallback.OPENROUTER_API_KEY_4,
+    source.OPENROUTER_API_KEY_5 ?? envFallback.OPENROUTER_API_KEY_5,
+    source.OPENROUTER_API_KEY_6 ?? envFallback.OPENROUTER_API_KEY_6,
+    source.OPENROUTER_API_KEY_7 ?? envFallback.OPENROUTER_API_KEY_7,
+    source.OPENROUTER_API_KEY_8 ?? envFallback.OPENROUTER_API_KEY_8,
+    source.OPENROUTER_API_KEY_9 ?? envFallback.OPENROUTER_API_KEY_9,
+    source.OPENROUTER_API_KEY_10 ?? envFallback.OPENROUTER_API_KEY_10,
+    source.DEEPSEEK_API_KEY ?? envFallback.DEEPSEEK_API_KEY,
+    source.DEEPSEEK_API_KEYS ?? envFallback.DEEPSEEK_API_KEYS,
+    source.DEEPSEEK_KEY ?? envFallback.DEEPSEEK_KEY,
+    source.DEEPSEEK_KEYS ?? envFallback.DEEPSEEK_KEYS,
+    source.DEEPSEEK_KEY_1 ?? envFallback.DEEPSEEK_KEY_1,
+    source.DEEPSEEK_KEY_2 ?? envFallback.DEEPSEEK_KEY_2,
+    source.DEEPSEEK_KEY_3 ?? envFallback.DEEPSEEK_KEY_3,
+    source.DEEPSEEK_KEY_4 ?? envFallback.DEEPSEEK_KEY_4,
+    source.DEEPSEEK_KEY_5 ?? envFallback.DEEPSEEK_KEY_5
+  ].filter(Boolean);
+
+  for (const obj of [source, envFallback]) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const [envName, envVal] of Object.entries(obj)) {
+      if (!/^(?:OPENROUTER|DEEPSEEK)_.*KEYS?(?:_\d+)?$/i.test(envName)) continue;
+      if (typeof envVal === 'string' && envVal.trim()) {
+        explicitOpenRouterValues.push(envVal);
+      }
+    }
+  }
+
+  const sharedOpenRouterCandidates = [
+    source.API_KEYS ?? envFallback.API_KEYS,
+    source.API_KEY ?? envFallback.API_KEY,
+    source.API_KEY_1 ?? envFallback.API_KEY_1,
+    source.API_KEY_2 ?? envFallback.API_KEY_2,
+    source.API_KEY_3 ?? envFallback.API_KEY_3,
+    source.API_KEY_4 ?? envFallback.API_KEY_4,
+    source.API_KEY_5 ?? envFallback.API_KEY_5,
+    source.API_KEY_6 ?? envFallback.API_KEY_6,
+    source.API_KEY_7 ?? envFallback.API_KEY_7,
+    source.API_KEY_8 ?? envFallback.API_KEY_8,
+    source.API_KEY_9 ?? envFallback.API_KEY_9,
+    source.API_KEY_10 ?? envFallback.API_KEY_10,
+    source.API_KEY_11 ?? envFallback.API_KEY_11,
+    source.API_KEY_12 ?? envFallback.API_KEY_12,
+    source.API_KEY_13 ?? envFallback.API_KEY_13,
+    source.API_KEY_14 ?? envFallback.API_KEY_14,
+    source.API_KEY_15 ?? envFallback.API_KEY_15,
+    source.API_KEY_16 ?? envFallback.API_KEY_16,
+    source.API_KEY_17 ?? envFallback.API_KEY_17,
+    source.API_KEY_18 ?? envFallback.API_KEY_18,
+    source.API_KEY_19 ?? envFallback.API_KEY_19,
+    source.CUSTOM_GEMINI_KEY_1 ?? envFallback.CUSTOM_GEMINI_KEY_1,
+    source.CUSTOM_GEMINI_KEY_2 ?? envFallback.CUSTOM_GEMINI_KEY_2,
+    source.CUSTOM_GEMINI_KEY_3 ?? envFallback.CUSTOM_GEMINI_KEY_3,
+    source.CUSTOM_GEMINI_KEY_4 ?? envFallback.CUSTOM_GEMINI_KEY_4,
+    source.CUSTOM_GEMINI_KEY_5 ?? envFallback.CUSTOM_GEMINI_KEY_5,
+    source.CUSTOM_GEMINI_KEY_6 ?? envFallback.CUSTOM_GEMINI_KEY_6,
+    source.CUSTOM_GEMINI_KEY_7 ?? envFallback.CUSTOM_GEMINI_KEY_7,
+    source.CUSTOM_GEMINI_KEY_8 ?? envFallback.CUSTOM_GEMINI_KEY_8,
+    source.CUSTOM_GEMINI_KEY_9 ?? envFallback.CUSTOM_GEMINI_KEY_9,
+    source.CUSTOM_GEMINI_KEY_10 ?? envFallback.CUSTOM_GEMINI_KEY_10,
+    source.GEMINI_KEYS ?? envFallback.GEMINI_KEYS
+  ].filter(Boolean);
+
+  const seen = new Set();
+  const keys = [];
+  for (const rawVal of explicitOpenRouterValues) {
+    for (const cleanKey of extractKeysFromRawValue(rawVal)) {
+      if (!cleanKey || seen.has(cleanKey)) continue;
+      seen.add(cleanKey);
+      keys.push(cleanKey);
+    }
+  }
+  for (const rawVal of sharedOpenRouterCandidates) {
+    for (const cleanKey of extractKeysFromRawValue(rawVal)) {
+      if (!cleanKey || seen.has(cleanKey)) continue;
+      if (!OPENROUTER_KEY_PATTERN.test(cleanKey)) continue;
+      seen.add(cleanKey);
+      keys.push(cleanKey);
+    }
+  }
+  return keys;
+}
+
+export function rememberSuccessfulOpenRouterKey(apiKey) {
+  if (typeof apiKey !== 'string' || !apiKey) return;
+  OPENROUTER_COOLDOWN.delete(apiKey);
+  lastSuccessfulOpenRouterKey = apiKey;
+}
+
+export function markOpenRouterKeyCooldown(apiKey, status = 429, now = Date.now()) {
+  if (typeof apiKey !== 'string' || !apiKey) return;
+  if (lastSuccessfulOpenRouterKey === apiKey) {
+    lastSuccessfulOpenRouterKey = '';
+  }
+  const duration = status === 401 || status === 403 ? AUTH_COOLDOWN_MS : QUOTA_COOLDOWN_MS;
+  OPENROUTER_COOLDOWN.set(apiKey, now + duration);
+}
+
+export function rotateOpenRouterKeys(env, now = Date.now()) {
+  const allKeys = getOpenRouterApiKeys(env);
+  if (allKeys.length <= 1) return allKeys;
+  const healthy = [];
+  const cooled = [];
+  for (const key of allKeys) {
+    const until = OPENROUTER_COOLDOWN.get(key) || 0;
+    if (until > now) {
+      cooled.push({ key, until });
+    } else {
+      if (until > 0) OPENROUTER_COOLDOWN.delete(key);
+      healthy.push(key);
+    }
+  }
+  cooled.sort((a, b) => a.until - b.until);
+  let orderedHealthy = healthy;
+  if (lastSuccessfulOpenRouterKey && healthy.includes(lastSuccessfulOpenRouterKey)) {
+    orderedHealthy = [
+      lastSuccessfulOpenRouterKey,
+      ...healthy.filter((k) => k !== lastSuccessfulOpenRouterKey)
+    ];
+  }
+  return [...orderedHealthy, ...cooled.map((entry) => entry.key)];
 }
 
 export function getErrorStatus(error) {
@@ -449,7 +603,7 @@ export function clearModelShortCooldown(model = 'gemini-4-hydrogen') {
   }
 }
 
-function clearPreferredKeyOnFailure(apiKey, model = '') {
+export function clearPreferredKeyOnFailure(apiKey, model = '') {
   if (typeof apiKey !== 'string' || !apiKey) return;
   if (lastSuccessfulGlobalKey === apiKey) {
     lastSuccessfulGlobalKey = '';
@@ -598,7 +752,7 @@ export function sanitizeSecretFromErrorMessage(message) {
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_KEY]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
     .replace(/\bBearer\s+[A-Za-z0-9._-]{16,}/gi, 'Bearer [REDACTED_TOKEN]')
-    .replace(/\b(?:CUSTOM_GEMINI_KEY|GEMINI_(?:API_)?KEYS?|GOOGLE_(?:GENERATIVE_AI_|GEMINI_)?API_KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]')
+    .replace(/\b(?:CUSTOM_GEMINI_KEY|GEMINI_(?:API_)?KEYS?|GOOGLE_(?:GENERATIVE_AI_|GEMINI_)?API_KEYS?|OPENROUTER_(?:API_)?KEYS?|DEEPSEEK_(?:API_)?KEYS?|API_KEYS?)(?:_\d+|_[A-Z0-9_]+)?\b/g, '[REDACTED_ENV]')
     .replace(/\bx-user-gemini-key\b/gi, '[REDACTED_HEADER]');
 }
 

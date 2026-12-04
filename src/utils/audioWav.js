@@ -197,3 +197,17 @@ export function parseDialogueScriptLines(scriptText = '') {
   const hasS2 = turns.some((t) => t.speaker === 'Speaker2');
   return hasS1 && hasS2 ? turns.slice(0, 16) : [];
 }
+
+export function formatFriendlyTtsError(rawError, fallbackMessage = 'تعذر توليد الصوت حالياً.') {
+  if (typeof rawError !== 'string') return fallbackMessage;
+  const trimmed = rawError.trim();
+  if (!trimmed) return fallbackMessage;
+  if (
+    trimmed.startsWith('{')
+    || trimmed.startsWith('[')
+    || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|RATE_LIMIT_EXCEEDED|project_number|API\s*Key\s*Invalid|Internal\s*Server\s*Error|Error\s*\d{3}|generateContent/i.test(trimmed)
+  ) {
+    return fallbackMessage;
+  }
+  return trimmed;
+}

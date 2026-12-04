@@ -4,8 +4,11 @@ import {
   DEFAULT_TTS_VOICE,
   TTS_PRESET_VOICES,
   convertAudioPayloadToWavBlob,
+  formatFriendlyTtsError,
   pickDistinctSecondVoice
 } from '../utils/audioWav.js';
+import { prepareTextForSpeech } from '../utils/voiceCall.js';
+import { resolveSpeechLocale } from '../utils/speechDictation.js';
 
 function VolumeIcon() {
   return (
@@ -76,6 +79,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [audioUrl, setAudioUrl] = useState('');
+  const [browserSpeechActive, setBrowserSpeechActive] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -84,6 +88,28 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
   const audioUrlRef = useRef('');
   const abortRef = useRef(null);
   const autoPlayNextRef = useRef(false);
+  const browserSpeechTimerRef = useRef(null);
+  const browserSpeechActiveRef = useRef(false);
+
+  const clearBrowserSpeech = useCallback(() => {
+    if (browserSpeechTimerRef.current !== null) {
+      window.clearTimeout(browserSpeechTimerRef.current);
+      browserSpeechTimerRef.current = null;
+    }
+    if (
+      browserSpeechActiveRef.current
+      && typeof window !== 'undefined'
+      && 'speechSynthesis' in window
+    ) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore speechSynthesis cleanup error.
+      }
+    }
+    browserSpeechActiveRef.current = false;
+    setBrowserSpeechActive(false);
+  }, []);
 
   const revokeCurrentUrl = useCallback(() => {
     if (audioUrlRef.current) {
@@ -100,19 +126,100 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
       if (audioRef.current) {
         audioRef.current.pause();
       }
+      clearBrowserSpeech();
       revokeCurrentUrl();
     };
-  }, [revokeCurrentUrl]);
+  }, [clearBrowserSpeech, revokeCurrentUrl]);
 
   useEffect(() => {
     function handleOtherAudioPlay(event) {
-      if (event?.detail?.messageId && event.detail.messageId !== messageId && audioRef.current) {
-        audioRef.current.pause();
+      if (event?.detail?.messageId && event.detail.messageId !== messageId) {
+        if (audioRef.current) {
+          audioRef.current.pause();
+        }
+        if (browserSpeechActiveRef.current) {
+          clearBrowserSpeech();
+          setIsPlaying(false);
+        }
       }
     }
     window.addEventListener('plus-ai-tts-play', handleOtherAudioPlay);
     return () => window.removeEventListener('plus-ai-tts-play', handleOtherAudioPlay);
-  }, [messageId]);
+  }, [clearBrowserSpeech, messageId]);
+
+  const startBrowserSpeechFallback = useCallback((rawTextToSpeak, friendlyFallbackError) => {
+    const spoken = prepareTextForSpeech(rawTextToSpeak);
+    if (
+      !spoken
+      || typeof window === 'undefined'
+      || !('speechSynthesis' in window)
+      || typeof SpeechSynthesisUtterance !== 'function'
+    ) {
+      setErrorMsg(friendlyFallbackError);
+      return false;
+    }
+
+    try {
+      clearBrowserSpeech();
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(spoken);
+      utterance.lang = resolveSpeechLocale(langCode);
+      utterance.rate = 1.02;
+
+      let started = false;
+      browserSpeechActiveRef.current = true;
+      setBrowserSpeechActive(true);
+      setIsPlaying(true);
+      setErrorMsg('');
+      window.dispatchEvent(new CustomEvent('plus-ai-tts-play', { detail: { messageId } }));
+
+      utterance.onstart = () => {
+        started = true;
+        if (browserSpeechTimerRef.current !== null) {
+          window.clearTimeout(browserSpeechTimerRef.current);
+          browserSpeechTimerRef.current = null;
+        }
+        if (browserSpeechActiveRef.current) {
+          setIsPlaying(true);
+        }
+      };
+      utterance.onend = () => {
+        if (browserSpeechActiveRef.current) {
+          setIsPlaying(false);
+        }
+      };
+      utterance.onerror = () => {
+        if (browserSpeechActiveRef.current) {
+          clearBrowserSpeech();
+          setIsPlaying(false);
+          setErrorMsg(friendlyFallbackError);
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+
+      browserSpeechTimerRef.current = window.setTimeout(() => {
+        browserSpeechTimerRef.current = null;
+        if (
+          browserSpeechActiveRef.current
+          && !started
+          && !window.speechSynthesis.speaking
+          && !window.speechSynthesis.pending
+        ) {
+          clearBrowserSpeech();
+          setIsPlaying(false);
+          setErrorMsg(friendlyFallbackError);
+        }
+      }, 650);
+
+      return true;
+    } catch {
+      clearBrowserSpeech();
+      setIsPlaying(false);
+      setErrorMsg(friendlyFallbackError);
+      return false;
+    }
+  }, [clearBrowserSpeech, langCode, messageId]);
 
   const requestSynthesis = useCallback(async ({
     nextVoice = voiceName,
@@ -131,6 +238,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
     if (audioRef.current) {
       audioRef.current.pause();
     }
+    clearBrowserSpeech();
     setPanelOpen(true);
     setLoading(true);
     setErrorMsg('');
@@ -159,7 +267,9 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
 
       const payload = await res.json().catch(() => ({}));
       if (!res.ok || payload?.ok === false || !payload?.audioBase64) {
-        throw new Error(payload?.error || t.ttsError);
+        const apiError = new Error(formatFriendlyTtsError(payload?.error, t.ttsError));
+        apiError.errorCode = payload?.errorCode || '';
+        throw apiError;
       }
 
       const { blob, durationSeconds } = convertAudioPayloadToWavBlob(
@@ -180,14 +290,22 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
       setAudioUrl(nextUrl);
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      setErrorMsg(err instanceof Error && err.message ? err.message : t.ttsError);
+      const friendlyMsg = formatFriendlyTtsError(
+        err instanceof Error ? err.message : '',
+        t.ttsError
+      );
+      if (err?.errorCode !== 'USER_KEY_INVALID') {
+        startBrowserSpeechFallback(cleanText, friendlyMsg);
+      } else {
+        setErrorMsg(friendlyMsg);
+      }
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
         setLoading(false);
       }
     }
-  }, [dialogueMode, langCode, revokeCurrentUrl, secondVoiceName, t.ttsError, text, voiceName]);
+  }, [clearBrowserSpeech, dialogueMode, langCode, revokeCurrentUrl, secondVoiceName, startBrowserSpeechFallback, t.ttsError, text, voiceName]);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -214,8 +332,20 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
     }
     if (audioUrl && !loading) {
       handleTogglePlayPause();
+    } else if (browserSpeechActive && !loading) {
+      handleToggleBrowserSpeech();
     } else if (!loading) {
       requestSynthesis();
+    }
+  }
+
+  function handleToggleBrowserSpeech() {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (isPlaying) {
+      clearBrowserSpeech();
+      setIsPlaying(false);
+    } else {
+      startBrowserSpeechFallback(text, t.ttsError);
     }
   }
 
@@ -234,6 +364,11 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
   }
 
   function handleStopAudio() {
+    if (browserSpeechActiveRef.current) {
+      clearBrowserSpeech();
+      setIsPlaying(false);
+      return;
+    }
     const el = audioRef.current;
     if (!el) return;
     el.pause();
@@ -362,6 +497,32 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
           {errorMsg && (
             <div className="tts-error-banner" role="alert">
               <span>{errorMsg}</span>
+              <button
+                type="button"
+                className="tts-retry-btn"
+                onClick={() => requestSynthesis()}
+              >
+                {t.updateAudio}
+              </button>
+            </div>
+          )}
+
+          {browserSpeechActive && !audioUrl && (
+            <div className="tts-controls-row" data-testid="tts-browser-fallback">
+              <button
+                type="button"
+                className="tts-transport-btn tts-play-btn"
+                aria-label={isPlaying ? t.stopAudio : t.playAudio}
+                title={isPlaying ? t.stopAudio : t.playAudio}
+                onClick={handleToggleBrowserSpeech}
+              >
+                {isPlaying ? <StopIcon /> : <PlayIcon />}
+              </button>
+              <span className="tts-browser-note">
+                {isArabic
+                  ? 'يتم الاستماع عبر صوت المتصفح مؤقتاً.'
+                  : 'Playing via browser voice temporarily.'}
+              </span>
               <button
                 type="button"
                 className="tts-retry-btn"

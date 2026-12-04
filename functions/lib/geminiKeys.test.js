@@ -7,12 +7,16 @@ import {
   getErrorStatus,
   getGeminiApiKeys,
   getLastSuccessfulGeminiKey,
+  getOpenRouterApiKeys,
   getServerQuotaSnapshot,
   isKnownInvalidAuthKey,
   markGeminiKeyCooldown,
+  markOpenRouterKeyCooldown,
   rememberSuccessfulGeminiKey,
+  rememberSuccessfulOpenRouterKey,
   resetKeyRotationForTests,
   rotateGeminiKeys,
+  rotateOpenRouterKeys,
   runWithRotatedGeminiKeys,
   sanitizeSecretFromErrorMessage
 } from './geminiKeys.js';
@@ -500,3 +504,39 @@ test('clears remembered preferred key when a 503 transient failure occurs so sub
   assert.equal(res.apiKey, k2);
   assert.equal(getLastSuccessfulGeminiKey('gemini-4-hydrogen'), k2);
 });
+
+test('separates OpenRouter sk-or-* keys in API_KEYS/OPENROUTER_API_KEYS from Gemini keys and rotates working keys', () => {
+  resetKeyRotationForTests();
+  const gemKey = 'AIzaSyGeminiKeyOne_0000000000000000';
+  const or1 = 'sk-or-v1-alpha12345678901234567890';
+  const or2 = 'sk-or-v1-beta123456789012345678901';
+  const env = {
+    API_KEYS: `${gemKey}, ${or1}, ${or2}`,
+    OPENROUTER_API_KEYS: `${or2}`
+  };
+
+  assert.deepEqual(getGeminiApiKeys(env), [gemKey]);
+  assert.deepEqual(getOpenRouterApiKeys(env), [or2, or1]);
+
+  markOpenRouterKeyCooldown(or2, 429);
+  assert.equal(rotateOpenRouterKeys(env)[0], or1);
+
+  rememberSuccessfulOpenRouterKey(or1);
+  assert.equal(rotateOpenRouterKeys(env)[0], or1);
+
+  assert.equal(
+    sanitizeSecretFromErrorMessage(`Auth failed on OPENROUTER_API_KEYS with ${or1}`),
+    'Auth failed on [REDACTED_ENV] with [REDACTED_KEY]'
+  );
+  assert.equal(
+    sanitizeSecretFromErrorMessage('Timeout on DEEPSEEK_API_KEYS'),
+    'Timeout on [REDACTED_ENV]'
+  );
+
+  const deepSeekEnvKeys = getOpenRouterApiKeys({
+    OPENROUTER_API_KEY_1: or1,
+    DEEPSEEK_API_KEY: or2
+  });
+  assert.deepEqual(deepSeekEnvKeys, [or1, or2]);
+});
+

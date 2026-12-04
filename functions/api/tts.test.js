@@ -167,3 +167,87 @@ test('POST /api/tts uses X-User-Gemini-Key override and returns 400 USER_KEY_INV
   assert.equal(data.errorCode, 'USER_KEY_INVALID');
 });
 
+test('POST /api/tts automatically fails over from gemini-3.8-flash-lite-tts (429) to gemini-3.8-flash-tts', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const triedModels = [];
+  const sampleWav = encodeBytesToBase64(encodePcm16ToWavBytes(new Uint8Array([5, 0, 6, 0])));
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: 'مرحباً بك، هذا اختبار التحويل التلقائي لنموذج الصوت.',
+      voiceName: 'Kore'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyTtsKey1_1234567890123456789' },
+    generateFn: async ({ model }) => {
+      triedModels.push(model);
+      if (model === TTS_SINGLE_MODEL_ID) {
+        const err = new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}');
+        err.status = 429;
+        throw err;
+      }
+      return {
+        candidates: [{
+          content: {
+            parts: [{ inlineData: { data: sampleWav, mimeType: 'audio/wav' } }]
+          }
+        }]
+      };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.model, TTS_DIALOGUE_MODEL_ID);
+  assert.deepEqual(triedModels, [TTS_SINGLE_MODEL_ID, TTS_DIALOGUE_MODEL_ID]);
+});
+
+test('POST /api/tts masks raw Google 429 RESOURCE_EXHAUSTED JSON behind friendly Arabic message', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const rawGoogleJsonError = JSON.stringify({
+    error: {
+      code: 429,
+      message: "Quota exceeded for quota metric 'Generate Content API requests per minute' of service 'generativelanguage.googleapis.com' for consumer 'project_number:156836376714'.",
+      status: 'RESOURCE_EXHAUSTED'
+    }
+  });
+
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: 'نص استماع تجريبي',
+      voiceName: 'Kore'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyTtsKey2_1234567890123456789' },
+    generateFn: async () => {
+      const err = new Error(rawGoogleJsonError);
+      err.status = 429;
+      throw err;
+    }
+  });
+
+  assert.equal(res.status, 429);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+  assert.equal(body.errorCode, 'TTS_QUOTA_EXHAUSTED');
+  assert.equal(typeof body.error, 'string');
+  assert.equal(body.error.includes('googleapis.com'), false);
+  assert.equal(body.error.includes('RESOURCE_EXHAUSTED'), false);
+  assert.equal(body.error.includes('156836376714'), false);
+  assert.equal(body.error.trim().startsWith('{'), false);
+});
+
