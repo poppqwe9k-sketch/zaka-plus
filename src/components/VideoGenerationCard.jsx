@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { formatVideoElapsedTime } from '../shared/videoGeneration.js';
+import { formatDurationSeconds, formatLocalizedNumber } from '../utils/localeFormat.js';
 
 function VideoDownloadIcon() {
   return (
@@ -27,7 +28,7 @@ function triggerMp4Download(url, filename = `plus-ai-video-${Date.now()}.mp4`) {
   link.remove();
 }
 
-export default function VideoGenerationCard({ task, t, onCancel }) {
+export default function VideoGenerationCard({ task, langCode = 'en', t, onCancel }) {
   const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - (task?.createdAt || Date.now())));
   const [blobUrl, setBlobUrl] = useState('');
   const [loadingBlob, setLoadingBlob] = useState(false);
@@ -119,7 +120,7 @@ export default function VideoGenerationCard({ task, t, onCancel }) {
           <div className="video-card-meta">
             <span>{isPortrait ? t.videoAspectPortrait : t.videoAspectLandscape}</span>
             <span aria-hidden="true">·</span>
-            <span dir="ltr">{task.duration || '10s'}</span>
+            <span>{formatDurationSeconds(parseInt(task.duration || '10', 10) || 10, langCode)}</span>
           </div>
         </div>
 
@@ -145,7 +146,7 @@ export default function VideoGenerationCard({ task, t, onCancel }) {
             <div className="video-waiting-stats">
               <span>{t.videoElapsedLabel}: <strong dir="ltr">{formatVideoElapsedTime(elapsedMs)}</strong></span>
               <span aria-hidden="true">·</span>
-              <span>{t.videoPollCountLabel} <strong dir="ltr">{task.pollCount || 0}</strong></span>
+              <span>{t.videoPollCountLabel} <strong>{formatLocalizedNumber(task.pollCount || 0, langCode)}</strong></span>
             </div>
           </div>
         </div>

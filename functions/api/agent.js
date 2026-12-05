@@ -8,33 +8,52 @@ import {
 } from '../../src/shared/modelTiers.js';
 import {
   PLUS_QUOTA_PER_KEY,
-  WORKER_NO_KEYS_ERROR_MESSAGE,
+  USER_KEY_INVALID_ERROR_MESSAGE,
   createGeminiClient,
   getErrorStatus,
   getGeminiApiKeys,
   getServerQuotaSnapshot,
   isQuotaExhaustedError,
+  isUsingUserGeminiKey,
   runWithRotatedGeminiKeys,
   sanitizeSecretFromErrorMessage,
-  isUsingUserGeminiKey,
-  USER_KEY_INVALID_ERROR_MESSAGE,
   withUserGeminiKey
 } from '../lib/geminiKeys.js';
 import { selfReviewAnswer } from '../lib/selfReview.js';
 import {
   AGENT_MAX_STEPS,
+  buildAgentPhoneDeepLink,
   buildAgentSystemDirective,
   evaluateMathExpression,
+  resolveAgentStepProgressLabel,
+  sanitizeAgentDeepLinks,
   sanitizeAgentSources,
   sanitizeAgentTextFile,
   validateAgentTargetUrl
 } from '../../src/shared/agentMode.js';
-import { extractGroundingSources, OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION, sanitizeResponse } from './chat.js';
+import {
+  buildMultilingualQualityDirective,
+  extractGroundingSources,
+  OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION,
+  sanitizeResponse,
+  SELF_HEALING_BUSY_ERROR_MESSAGE
+} from './chat.js';
+import {
+  CHAT_CAPS,
+  buildBotCheckErrorMessage,
+  buildRateLimitErrorMessage,
+  enforceIpRateLimit,
+  isTurnstileRequired,
+  logChatUsage,
+  resolveClientIp,
+  verifyTurnstile
+} from '../lib/rateLimit.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key',
+  'Access-Control-Expose-Headers': 'Retry-After',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store'
 };
@@ -103,6 +122,66 @@ export const AGENT_FUNCTION_DECLARATIONS = [
         }
       },
       required: ['plan_step', 'expression']
+    }
+  },
+  {
+    name: 'code_execution',
+    description: 'Write and execute Python code in the sandboxed Code Execution runtime to solve complex calculations, algorithms, statistics, or data analysis accurately.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        plan_step: {
+          type: Type.STRING,
+          description: 'Short explanation in Arabic of why code execution is needed for this step.'
+        },
+        task: {
+          type: Type.STRING,
+          description: 'Precise description of the computation, script, or data analysis to write and run.'
+        },
+        language: {
+          type: Type.STRING,
+          description: 'Optional programming language preference (defaults to python).'
+        },
+        code_hint: {
+          type: Type.STRING,
+          description: 'Optional Python code snippet or structured dataset to execute.'
+        }
+      },
+      required: ['plan_step', 'task']
+    }
+  },
+  {
+    name: 'phone_deep_link',
+    description: 'Generate direct clickable phone deep links and Android Intent URIs (WhatsApp, YouTube, Google Maps, Call, SMS, Telegram, Email, or Open App) when the user asks to launch or interact with mobile apps.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        plan_step: {
+          type: Type.STRING,
+          description: 'Short explanation in Arabic of the phone deep link or intent being prepared.'
+        },
+        action_type: {
+          type: Type.STRING,
+          description: 'One of: whatsapp, youtube, google_maps, call, sms, telegram, email, open_app.'
+        },
+        app_name: {
+          type: Type.STRING,
+          description: 'Target app name such as WhatsApp, YouTube, Google Maps, Telegram, or Settings.'
+        },
+        target: {
+          type: Type.STRING,
+          description: 'Phone number, recipient handle, email, or place/target identifier.'
+        },
+        message: {
+          type: Type.STRING,
+          description: 'Optional pre-filled message body.'
+        },
+        query: {
+          type: Type.STRING,
+          description: 'Optional search query or subject line.'
+        }
+      },
+      required: ['plan_step', 'action_type']
     }
   },
   {
@@ -179,10 +258,10 @@ export async function generateAgentPlan(env, { goal, maxSteps = AGENT_MAX_STEPS,
   }
 }
 
-function json(payload, status = 200) {
+function json(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders }
   });
 }
 
@@ -211,6 +290,34 @@ function extractFunctionCalls(response) {
   return parts
     .filter((p) => p && p.functionCall && typeof p.functionCall.name === 'string')
     .map((p) => p.functionCall);
+}
+
+function extractCodeExecutionArtifacts(response) {
+  const parts = response?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) {
+    return { codeSnippet: '', codeLanguage: 'python', codeOutput: '' };
+  }
+  const snippets = [];
+  const outputs = [];
+  let codeLanguage = 'python';
+
+  for (const part of parts) {
+    if (part?.executableCode && typeof part.executableCode.code === 'string' && part.executableCode.code.trim()) {
+      snippets.push(part.executableCode.code.trim());
+      if (typeof part.executableCode.language === 'string' && part.executableCode.language.trim()) {
+        codeLanguage = part.executableCode.language.trim().toLowerCase().slice(0, 32);
+      }
+    }
+    if (part?.codeExecutionResult && typeof part.codeExecutionResult.output === 'string' && part.codeExecutionResult.output.trim()) {
+      outputs.push(part.codeExecutionResult.output.trim());
+    }
+  }
+
+  return {
+    codeSnippet: snippets.join('\n\n').slice(0, 8000),
+    codeLanguage,
+    codeOutput: outputs.join('\n').slice(0, 4000)
+  };
 }
 
 function buildAgentConfig(model, systemInstruction, tierConfig, includeTools = true) {
@@ -351,6 +458,21 @@ function summarizeToolArgs(toolName, args) {
   if (toolName === 'calculator') {
     return typeof args.expression === 'string' ? args.expression.trim().slice(0, 220) : '';
   }
+  if (toolName === 'code_execution') {
+    const raw = typeof args.task === 'string' && args.task.trim()
+      ? args.task.trim()
+      : (typeof args.code_hint === 'string' ? args.code_hint.trim() : '');
+    return raw.slice(0, 220);
+  }
+  if (toolName === 'phone_deep_link') {
+    const app = typeof args.app_name === 'string' && args.app_name.trim()
+      ? args.app_name.trim()
+      : (typeof args.action_type === 'string' ? args.action_type.trim() : 'open_app');
+    const detail = typeof args.target === 'string' && args.target.trim()
+      ? args.target.trim()
+      : (typeof args.query === 'string' ? args.query.trim() : '');
+    return (detail ? `${app}: ${detail}` : app).slice(0, 220);
+  }
   if (toolName === 'create_text_file') {
     return typeof args.filename === 'string' ? args.filename.trim().slice(0, 120) : 'agent-output.txt';
   }
@@ -360,6 +482,7 @@ function summarizeToolArgs(toolName, args) {
 async function executeAgentToolCall({
   call,
   env,
+  langCode = 'ar',
   subToolGenerateFn = null,
   generateFn = null
 }) {
@@ -408,7 +531,9 @@ async function executeAgentToolCall({
         }
       };
     } catch (err) {
-      const errMsg = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : 'فشل بحث الويب.');
+      const rawErr = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : '');
+      const isTechnical = !rawErr || rawErr.trim().startsWith('{') || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|RATE_LIMIT_EXCEEDED|Error\s*\d{3}|generateContent|gemini-/i.test(rawErr);
+      const errMsg = isTechnical ? 'تعذر إتمام البحث عبر الويب حالياً.' : rawErr;
       return {
         plan,
         toolName,
@@ -467,7 +592,9 @@ async function executeAgentToolCall({
         }
       };
     } catch (err) {
-      const errMsg = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : 'تعذر قراءة محتوى الرابط.');
+      const rawErr = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : '');
+      const isTechnical = !rawErr || rawErr.trim().startsWith('{') || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|RATE_LIMIT_EXCEEDED|Error\s*\d{3}|generateContent|gemini-/i.test(rawErr);
+      const errMsg = isTechnical ? 'تعذر قراءة محتوى الرابط حالياً.' : rawErr;
       return {
         plan,
         toolName,
@@ -510,6 +637,118 @@ async function executeAgentToolCall({
     };
   }
 
+  if (toolName === 'code_execution') {
+    const taskDesc = typeof args.task === 'string' ? args.task.trim() : '';
+    const codeHint = typeof args.code_hint === 'string' ? args.code_hint.trim() : '';
+    if (!taskDesc && !codeHint) {
+      return {
+        plan,
+        toolName,
+        toolArgsSummary,
+        status: 'error',
+        resultSummary: langCode === 'ar' ? 'لم يتم تحديد مهمة برمجية للتنفيذ.' : 'Missing code execution task.',
+        sources: [],
+        toolOutput: { ok: false, error: 'Missing code execution task' }
+      };
+    }
+
+    const promptParts = [
+      'اكتب كود Python دقيقاً ونفّذه فعلياً عبر أداة Code Execution لحل المهمة التالية والتحقق من المخرجات:',
+      taskDesc ? `المهمة: ${taskDesc}` : '',
+      codeHint ? `بيانات أو كود مقترح:\n\`\`\`python\n${codeHint.slice(0, 4000)}\n\`\`\`` : '',
+      'اطبع النتائج الرقمية والنهائية بوضوح ثم لخّص النتيجة بشكل موجز.'
+    ].filter(Boolean);
+
+    try {
+      const res = await runToolSubQuery({
+        env,
+        prompt: promptParts.join('\n\n'),
+        tools: [{ codeExecution: {} }],
+        subToolGenerateFn,
+        generateFn
+      });
+      const artifacts = extractCodeExecutionArtifacts(res);
+      const answer = extractResponseText(res);
+      const summary = answer
+        || (artifacts.codeOutput ? artifacts.codeOutput : '')
+        || (langCode === 'ar' ? 'تم تشغيل الكود البرمجي بنجاح.' : 'Code executed successfully.');
+
+      return {
+        plan,
+        toolName,
+        toolArgsSummary: (taskDesc || codeHint).slice(0, 220),
+        status: 'completed',
+        resultSummary: summary.slice(0, 1200),
+        sources: [],
+        codeSnippet: artifacts.codeSnippet,
+        codeLanguage: artifacts.codeLanguage || 'python',
+        codeOutput: artifacts.codeOutput,
+        toolOutput: {
+          ok: true,
+          language: artifacts.codeLanguage || 'python',
+          code: artifacts.codeSnippet,
+          output: artifacts.codeOutput,
+          summary: summary.slice(0, 4000)
+        }
+      };
+    } catch (err) {
+      const rawErr = sanitizeSecretFromErrorMessage(err instanceof Error ? err.message : '');
+      const isTechnical = !rawErr || rawErr.trim().startsWith('{') || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|RATE_LIMIT_EXCEEDED|Error\s*\d{3}|generateContent|gemini-/i.test(rawErr);
+      const errMsg = isTechnical
+        ? (langCode === 'ar' ? 'تعذر تشغيل الكود البرمجي حالياً.' : 'Code execution is temporarily unavailable.')
+        : rawErr;
+      return {
+        plan,
+        toolName,
+        toolArgsSummary: (taskDesc || codeHint).slice(0, 220),
+        status: 'error',
+        resultSummary: errMsg,
+        sources: [],
+        toolOutput: { ok: false, error: errMsg }
+      };
+    }
+  }
+
+  if (toolName === 'phone_deep_link') {
+    const builtLink = buildAgentPhoneDeepLink({
+      actionType: typeof args.action_type === 'string' ? args.action_type : 'open_app',
+      target: typeof args.target === 'string' ? args.target : '',
+      appName: typeof args.app_name === 'string' ? args.app_name : '',
+      message: typeof args.message === 'string' ? args.message : '',
+      query: typeof args.query === 'string' ? args.query : '',
+      langCode: langCode || 'ar'
+    });
+    const deepLinks = sanitizeAgentDeepLinks([builtLink], 4);
+    if (deepLinks.length === 0) {
+      return {
+        plan,
+        toolName,
+        toolArgsSummary,
+        status: 'error',
+        resultSummary: langCode === 'ar' ? 'تعذر توليد رابط هاتف صالح لهذا الطلب.' : 'Could not build a valid phone deep link.',
+        sources: [],
+        toolOutput: { ok: false, error: 'Invalid deep link generated' }
+      };
+    }
+    const primaryLink = deepLinks[0];
+    return {
+      plan,
+      toolName,
+      toolArgsSummary,
+      status: 'completed',
+      resultSummary: langCode === 'ar'
+        ? `تم تجهيز رابط وأمر «${primaryLink.appName || primaryLink.title}» المباشر بنجاح.`
+        : `Ready to open ${primaryLink.appName || primaryLink.title}.`,
+      sources: [],
+      deepLinks,
+      toolOutput: {
+        ok: true,
+        deepLink: primaryLink,
+        deepLinks
+      }
+    };
+  }
+
   if (toolName === 'create_text_file') {
     const file = sanitizeAgentTextFile({
       filename: args.filename,
@@ -548,6 +787,7 @@ export async function runAgentExecution({
   goal,
   history = [],
   systemInstruction = '',
+  langCode = '',
   tierConfig,
   maxSteps = AGENT_MAX_STEPS,
   signal = null,
@@ -562,8 +802,10 @@ export async function runAgentExecution({
   // In tests (generateFn given) planning/review run only when their own fakes are provided.
   const testMode = typeof generateFn === 'function';
   const safeMaxSteps = Math.max(1, Math.min(AGENT_MAX_STEPS, Math.trunc(Number(maxSteps) || AGENT_MAX_STEPS)));
+  const multilingualDirective = buildMultilingualQualityDirective(langCode);
   const directive = [
     OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION,
+    multilingualDirective,
     buildAgentSystemDirective({ maxSteps: safeMaxSteps }),
     typeof systemInstruction === 'string' && systemInstruction.trim()
       ? `[تفضيلات المستخدم الإضافية]:\n${systemInstruction.trim().slice(0, 1200)}`
@@ -677,7 +919,9 @@ export async function runAgentExecution({
           toolName: call.name,
           toolArgsSummary,
           status: 'running',
+          progressLabel: resolveAgentStepProgressLabel(call.name, 'running', langCode || 'ar'),
           sources: [],
+          deepLinks: [],
           createdAt: startedAt
         }
       });
@@ -685,6 +929,7 @@ export async function runAgentExecution({
       const outcome = await executeAgentToolCall({
         call,
         env,
+        langCode: langCode || 'ar',
         subToolGenerateFn,
         generateFn
       });
@@ -703,8 +948,12 @@ export async function runAgentExecution({
         toolName: outcome.toolName,
         toolArgsSummary: outcome.toolArgsSummary,
         status: outcome.status,
+        progressLabel: resolveAgentStepProgressLabel(outcome.toolName, outcome.status, langCode || 'ar'),
         resultSummary: outcome.resultSummary,
         sources: outcome.sources || [],
+        ...(Array.isArray(outcome.deepLinks) && outcome.deepLinks.length > 0 ? { deepLinks: outcome.deepLinks } : {}),
+        ...(outcome.codeSnippet ? { codeSnippet: outcome.codeSnippet, codeLanguage: outcome.codeLanguage || 'python' } : {}),
+        ...(outcome.codeOutput ? { codeOutput: outcome.codeOutput } : {}),
         ...(outcome.file ? { fileId: outcome.file.id } : {}),
         createdAt: startedAt
       };
@@ -727,7 +976,7 @@ export async function runAgentExecution({
 
     if (steps.length >= safeMaxSteps) {
       functionResponseParts.push({
-        text: `وصلت الآن إلى الحد الأقصى (${safeMaxSteps} خطوات). اكتب التقرير النهائي المرتب بصيغة Markdown بالعربية بناءً على النتائج والمصادر والملفات أعلاه بدون طلب أي أدوات أخرى.`
+        text: `You reached the maximum (${safeMaxSteps} steps). Write the final organized Markdown report in the user's language based strictly on the findings, sources, and files above without requesting any additional tools.`
       });
     }
 
@@ -744,7 +993,7 @@ export async function runAgentExecution({
         ...contents,
         {
           role: 'user',
-          parts: [{ text: 'قدّم الآن التقرير النهائي المرتب بالعربية بناءً على نتائج الخطوات المنفذة.' }]
+          parts: [{ text: 'Write the final well-structured report now in the user language based on all executed step results.' }]
         }
       ],
       systemInstruction: directiveWithPlan,
@@ -755,7 +1004,7 @@ export async function runAgentExecution({
     });
     lastUsedModel = synthesis.usedModel;
     usedFallback = usedFallback || synthesis.usedFallback;
-    finalReport = extractResponseText(synthesis.response) || 'اكتملت خطوات المهمة بنجاح.';
+    finalReport = extractResponseText(synthesis.response) || (langCode && langCode !== 'ar' ? 'Task steps completed.' : 'اكتملت خطوات المهمة بنجاح.');
   }
 
   // 2) Self-review the final report before sending it.
@@ -768,7 +1017,7 @@ export async function runAgentExecution({
     onEvent({ type: 'review', ...review });
   }
 
-  finalReport = sanitizeResponse(finalReport);
+  finalReport = sanitizeResponse(finalReport, langCode || 'ar');
 
   return {
     aborted: false,
@@ -802,13 +1051,44 @@ export async function handleAgent(request, rawEnv, deps = {}) {
     return json({ error: 'صيغة JSON في الطلب غير صالحة.' }, 400);
   }
 
-  const goal = typeof body?.goal === 'string' ? body.goal.trim() : '';
-  if (!goal || goal.length > 6000) {
+  const clientIp = resolveClientIp(request);
+  const requestLangCode = typeof body?.langCode === 'string' && body.langCode.trim()
+    ? body.langCode.trim().toLowerCase().replace(/_/g, '-').split('-')[0].slice(0, 12)
+    : '';
+
+  if (isTurnstileRequired(env, deps)) {
+    const human = await verifyTurnstile(env, body?.turnstileToken, clientIp);
+    if (!human) {
+      return json({
+        ok: false,
+        errorCode: 'BOT_CHECK_FAILED',
+        error: buildBotCheckErrorMessage(requestLangCode || 'ar')
+      }, 403);
+    }
+  }
+
+  const rawGoal = typeof body?.goal === 'string' ? body.goal.trim() : '';
+  if (!rawGoal || rawGoal.length > 6000) {
     return json({ error: 'يرجى كتابة هدف واضح للوكيل (بحد أقصى 6000 حرف).' }, 400);
+  }
+  const goal = rawGoal.slice(0, CHAT_CAPS.maxInputChars);
+
+  const rateLimitCheck = await enforceIpRateLimit(request, env, 'deep', {
+    ip: clientIp,
+    ...(typeof deps?.nowMs === 'number' ? { nowMs: deps.nowMs } : {})
+  });
+  if (!rateLimitCheck.ok) {
+    return json({
+      ok: false,
+      errorCode: 'RATE_LIMITED',
+      window: rateLimitCheck.window,
+      retryAfter: rateLimitCheck.retryAfter,
+      error: buildRateLimitErrorMessage(rateLimitCheck.window, rateLimitCheck.retryAfter, requestLangCode || 'ar')
+    }, 429, { 'Retry-After': String(rateLimitCheck.retryAfter) });
   }
 
   if (typeof generateFn !== 'function' && getGeminiApiKeys(env).length === 0) {
-    return json({ ok: false, errorCode: 'WORKER_KEYS_INVALID', error: WORKER_NO_KEYS_ERROR_MESSAGE }, 502);
+    return json({ ok: false, errorCode: 'WORKER_KEYS_INVALID', error: SELF_HEALING_BUSY_ERROR_MESSAGE }, 503);
   }
 
   const clientPlusPlusUsed = Number(body?.plusPlusUsedCount);
@@ -847,6 +1127,7 @@ export async function handleAgent(request, rawEnv, deps = {}) {
           goal,
           history: Array.isArray(body?.messages) ? body.messages : [],
           systemInstruction: typeof body?.systemInstruction === 'string' ? body.systemInstruction : '',
+          langCode: requestLangCode,
           tierConfig,
           maxSteps,
           signal: request.signal,
@@ -867,6 +1148,8 @@ export async function handleAgent(request, rawEnv, deps = {}) {
         const effectiveFallback = Boolean(result.usedFallback || clientHydrogenLimitReached);
         const quotaMeta = getServerQuotaSnapshot(env, GEMINI_HYDROGEN_MODEL_ID);
         const plusQuotaMeta = getServerQuotaSnapshot(env, GEMINI_FALLBACK_LITE_MODEL_ID, Date.now(), PLUS_QUOTA_PER_KEY);
+
+        logChatUsage({ ip: clientIp, feature: 'deep', tokens: null });
 
         sendEvent({
           type: 'final_report',

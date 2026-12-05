@@ -100,3 +100,109 @@ test('github_verify calls api.github.com/user with Bearer header and redacts sec
   assert.equal(errData.ok, false);
   assert.equal(errData.error.includes(token), false);
 });
+
+test('platform_verify supports API token platforms (Cloudflare, Notion, Discord) and redacts secrets', async () => {
+  const cfToken = 'cf_token_secret_1234567890';
+  const cfRes = await handleConnectorsRequest({
+    request: makePost({ action: 'platform_verify', connectorId: 'cloudflare', token: cfToken }),
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://api.cloudflare.com/client/v4/user/tokens/verify');
+      assert.equal(init.headers.Authorization, `Bearer ${cfToken}`);
+      return new Response(
+        JSON.stringify({ success: true, result: { status: 'active' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+  });
+  assert.equal(cfRes.status, 200);
+  const cfData = await cfRes.json();
+  assert.equal(cfData.account.label, 'Cloudflare Active');
+
+  const notionToken = 'ntn_secret_1234567890';
+  const notionRes = await handleConnectorsRequest({
+    request: makePost({ action: 'platform_verify', connectorId: 'notion', token: notionToken }),
+    fetchImpl: async () => {
+      throw new Error(`Network failed with ${notionToken}`);
+    }
+  });
+  assert.equal(notionRes.status, 502);
+  const notionErr = await notionRes.json();
+  assert.equal(notionErr.ok, false);
+  assert.equal(notionErr.error.includes(notionToken), false);
+
+  const webhookUrl = 'https://discord.com/api/webhooks/123456789012345678/abcDEF_12345';
+  const discordRes = await handleConnectorsRequest({
+    request: makePost({ action: 'platform_verify', connectorId: 'discord', token: webhookUrl }),
+    fetchImpl: async (url) => {
+      assert.equal(url, webhookUrl);
+      return new Response(
+        JSON.stringify({ id: '123', name: 'Plus Alerts', channel_id: '456' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+  });
+  assert.equal(discordRes.status, 200);
+  const discordData = await discordRes.json();
+  assert.equal(discordData.account.label, 'Plus Alerts');
+});
+
+test('platform_verify validates dual-field hosts (Shopify/Jira) against SSRF and verifies public/service platforms', async () => {
+  const ssrfRes = await handleConnectorsRequest({
+    request: makePost({
+      action: 'platform_verify',
+      connectorId: 'shopify',
+      secondary: '169.254.169.254',
+      token: 'shpat_123456789012'
+    }),
+    fetchImpl: async () => {
+      throw new Error('Should reject disallowed Shopify host before fetch');
+    }
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  const shopRes = await handleConnectorsRequest({
+    request: makePost({
+      action: 'platform_verify',
+      connectorId: 'shopify',
+      secondary: 'https://plus-demo.myshopify.com/admin',
+      token: 'shpat_123456789012'
+    }),
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://plus-demo.myshopify.com/admin/api/2024-01/shop.json');
+      assert.equal(init.headers['X-Shopify-Access-Token'], 'shpat_123456789012');
+      return new Response(
+        JSON.stringify({ shop: { name: 'Plus Demo Store' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+  });
+  assert.equal(shopRes.status, 200);
+  const shopData = await shopRes.json();
+  assert.equal(shopData.account.label, 'Plus Demo Store');
+
+  const redditRes = await handleConnectorsRequest({
+    request: makePost({ action: 'platform_verify', connectorId: 'reddit', token: 'u/spez' }),
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://www.reddit.com/user/spez/about.json');
+      return new Response(
+        JSON.stringify({ data: { name: 'spez', total_karma: 999 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+  });
+  assert.equal(redditRes.status, 200);
+  const redditData = await redditRes.json();
+  assert.equal(redditData.account.label, 'u/spez');
+
+  const mapsRes = await handleConnectorsRequest({
+    request: makePost({ action: 'platform_verify', connectorId: 'google-maps' }),
+    env: { GOOGLE_MAPS_API_KEY: 'test-maps-key' },
+    fetchImpl: async () => {
+      throw new Error('google-maps verify should not hit external fetch');
+    }
+  });
+  assert.equal(mapsRes.status, 200);
+  const mapsData = await mapsRes.json();
+  assert.equal(mapsData.account.label, 'Google Maps Ready');
+  assert.equal(mapsData.account.detail, 'Places & Routes Active');
+});

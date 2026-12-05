@@ -12,25 +12,22 @@ import {
   normalizePlan
 } from '../utils/authAdmin.js';
 import { formatPacificResetCountdown } from '../utils/pacificTime.js';
+import { formatLocalizedDate, formatLocalizedNumber } from '../utils/localeFormat.js';
 
-function formatCapacityNumber(value) {
-  return Math.max(0, Math.floor(Number(value) || 0)).toLocaleString('en-US');
+function formatCapacityNumber(value, langCode = 'en') {
+  return formatLocalizedNumber(Math.max(0, Math.floor(Number(value) || 0)), langCode);
 }
 
-function formatVisitTimestamp(ts, locale = 'ar') {
+function formatVisitTimestamp(ts, locale = 'en') {
   if (!ts) return '—';
   const ms = typeof ts?.toMillis === 'function' ? ts.toMillis() : Number(ts);
   if (!Number.isFinite(ms) || ms <= 0) return '—';
-  try {
-    return new Intl.DateTimeFormat(locale === 'ar' ? 'ar-SA' : 'en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    }).format(new Date(ms));
-  } catch {
-    return '—';
-  }
+  return formatLocalizedDate(ms, locale, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  }) || '—';
 }
 
 function AdminUserSubscriptionRow({ user, onSave, t }) {
@@ -397,15 +394,15 @@ export default function AdminPanelModal({
                   <strong className="admin-capacity-model-title" dir="auto">
                     {t.adminModelPlusPlusTitle || 'نموذج بلس بلاس (gemini-4-hydrogen)'}
                   </strong>
-                  <span className="admin-capacity-percent">{dualCapacity.plusPlus.percentRemaining}%</span>
+                  <span className="admin-capacity-percent">{formatLocalizedNumber(dualCapacity.plusPlus.percentRemaining, langCode)}%</span>
                 </div>
                 <div className="admin-capacity-numbers">
                   <span className="admin-capacity-label">
                     {t.adminRemainingTodayLabel || 'الرسائل المتبقية اليوم'}
                   </span>
                   <div className="admin-capacity-main" data-testid="admin-capacity-plus-plus-value">
-                    {formatCapacityNumber(dualCapacity.plusPlus.remaining)}{' '}
-                    <span>/ {formatCapacityNumber(dualCapacity.plusPlus.targetCapacity)} {t.creditsUnitSingle}</span>
+                    {formatCapacityNumber(dualCapacity.plusPlus.remaining, langCode)}{' '}
+                    <span>/ {formatCapacityNumber(dualCapacity.plusPlus.targetCapacity, langCode)} {t.creditsUnitSingle}</span>
                   </div>
                 </div>
                 <div className="admin-progress-track" aria-hidden="true">
@@ -420,7 +417,7 @@ export default function AdminPanelModal({
                     {t.adminCharsUsedTodayLabel || 'إجمالي الحروف المستهلكة اليوم'}
                   </span>
                   <strong className="admin-capacity-chars-value">
-                    {formatCapacityNumber(dualCapacity.plusPlus.charsUsed)} {t.adminCharsUnit || 'حرف'}
+                    {formatCapacityNumber(dualCapacity.plusPlus.charsUsed, langCode)} {t.adminCharsUnit || 'حرف'}
                   </strong>
                 </div>
                 <div className="admin-capacity-reset-row" data-testid="admin-reset-countdown-plus-plus">
@@ -434,7 +431,7 @@ export default function AdminPanelModal({
                 </div>
                 <span className="admin-section-meta">
                   {dualCapacity.plusPlus.validKeyCount > 0
-                    ? `${dualCapacity.plusPlus.validKeyCount} ${t.adminActiveKeysLabel} · ${t.adminRenews24h}`
+                    ? `${formatLocalizedNumber(dualCapacity.plusPlus.validKeyCount, langCode)} ${t.adminActiveKeysLabel} · ${t.adminRenews24h}`
                     : t.adminNoKeysActive}
                 </span>
               </div>
@@ -444,15 +441,15 @@ export default function AdminPanelModal({
                   <strong className="admin-capacity-model-title" dir="auto">
                     {t.adminModelPlusTitle || 'نموذج بلس (gemini-3.5-flash-lite)'}
                   </strong>
-                  <span className="admin-capacity-percent">{dualCapacity.plus.percentRemaining}%</span>
+                  <span className="admin-capacity-percent">{formatLocalizedNumber(dualCapacity.plus.percentRemaining, langCode)}%</span>
                 </div>
                 <div className="admin-capacity-numbers">
                   <span className="admin-capacity-label">
                     {t.adminRemainingTodayLabel || 'الرسائل المتبقية اليوم'}
                   </span>
                   <div className="admin-capacity-main" data-testid="admin-capacity-plus-value">
-                    {formatCapacityNumber(dualCapacity.plus.remaining)}{' '}
-                    <span>/ {formatCapacityNumber(dualCapacity.plus.targetCapacity)} {t.creditsUnitSingle}</span>
+                    {formatCapacityNumber(dualCapacity.plus.remaining, langCode)}{' '}
+                    <span>/ {formatCapacityNumber(dualCapacity.plus.targetCapacity, langCode)} {t.creditsUnitSingle}</span>
                   </div>
                 </div>
                 <div className="admin-progress-track" aria-hidden="true">
@@ -467,7 +464,7 @@ export default function AdminPanelModal({
                     {t.adminCharsUsedTodayLabel || 'إجمالي الحروف المستهلكة اليوم'}
                   </span>
                   <strong className="admin-capacity-chars-value">
-                    {formatCapacityNumber(dualCapacity.plus.charsUsed)} {t.adminCharsUnit || 'حرف'}
+                    {formatCapacityNumber(dualCapacity.plus.charsUsed, langCode)} {t.adminCharsUnit || 'حرف'}
                   </strong>
                 </div>
                 <div className="admin-capacity-reset-row" data-testid="admin-reset-countdown-plus">
@@ -481,7 +478,7 @@ export default function AdminPanelModal({
                 </div>
                 <span className="admin-section-meta">
                   {dualCapacity.plus.validKeyCount > 0
-                    ? `${dualCapacity.plus.validKeyCount} ${t.adminActiveKeysLabel} · ${t.adminRenews24h}`
+                    ? `${formatLocalizedNumber(dualCapacity.plus.validKeyCount, langCode)} ${t.adminActiveKeysLabel} · ${t.adminRenews24h}`
                     : t.adminNoKeysActive}
                 </span>
               </div>
@@ -498,7 +495,7 @@ export default function AdminPanelModal({
             <div className="admin-stats-grid">
               <div className="admin-stat-card" data-testid="admin-total-visits">
                 <span className="admin-stat-label">{t.adminTotalVisitsLabel}</span>
-                <span className="admin-stat-value">{totalVisitsCount}</span>
+                <span className="admin-stat-value">{formatLocalizedNumber(totalVisitsCount, langCode)}</span>
               </div>
               <button
                 type="button"
@@ -509,7 +506,7 @@ export default function AdminPanelModal({
                 onClick={handleToggleVisitsUsers}
               >
                 <span className="admin-stat-label">{t.adminRegisteredUsersLabel}</span>
-                <span className="admin-stat-value">{totalUsersCount}</span>
+                <span className="admin-stat-value">{formatLocalizedNumber(totalUsersCount, langCode)}</span>
                 <span className="admin-stat-hint">
                   <span>{visitsUsersOpen ? t.adminCloseUsersListHint : t.adminOpenUsersListHint}</span>
                   <span className="admin-stat-chevron" aria-hidden="true">▾</span>
@@ -533,9 +530,9 @@ export default function AdminPanelModal({
                         <span>{u.email}</span>
                       </div>
                       <div className="admin-visit-metrics">
-                        <span>{u.visitsCount || 1} {t.adminVisitUnit}</span>
+                        <span>{formatLocalizedNumber(u.visitsCount || 1, langCode)} {t.adminVisitUnit}</span>
                         <span>·</span>
-                        <span>{u.totalUsed || 0} {t.creditsUnitPlural}</span>
+                        <span>{formatLocalizedNumber(u.totalUsed || 0, langCode)} {t.creditsUnitPlural}</span>
                         <span>·</span>
                         <span>{formatVisitTimestamp(u.lastActiveAt, langCode)}</span>
                       </div>
@@ -560,7 +557,7 @@ export default function AdminPanelModal({
               >
                 <span>{t.adminBanUsersButton || 'حظر مستخدمين'}</span>
                 <span className="admin-ban-users-count" data-testid="admin-ban-users-count">
-                  ({allUsersSorted.length})
+                  ({formatLocalizedNumber(allUsersSorted.length, langCode)})
                 </span>
               </button>
             </div>
@@ -640,7 +637,7 @@ export default function AdminPanelModal({
             <div className="admin-section-head">
               <h3>{t.adminSubscriptionsTitle}</h3>
               <span className="admin-section-meta">
-                {displayedUsers.length} {t.adminUsersCountSuffix}
+                {formatLocalizedNumber(displayedUsers.length, langCode)} {t.adminUsersCountSuffix}
               </span>
             </div>
 
@@ -657,7 +654,7 @@ export default function AdminPanelModal({
                 className={`admin-directory-tab ${activeDirectoryTab === 'paid' ? 'active' : ''}`}
                 onClick={() => setActiveDirectoryTab('paid')}
               >
-                {t.adminPaidSubscribersTab} ({paidUsersCount})
+                {t.adminPaidSubscribersTab} ({formatLocalizedNumber(paidUsersCount, langCode)})
               </button>
               <button
                 type="button"
@@ -667,7 +664,7 @@ export default function AdminPanelModal({
                 className={`admin-directory-tab ${activeDirectoryTab === 'users' ? 'active' : ''}`}
                 onClick={() => setActiveDirectoryTab('users')}
               >
-                {t.adminAllUsersTab} ({allUsersSorted.length})
+                {t.adminAllUsersTab} ({formatLocalizedNumber(allUsersSorted.length, langCode)})
               </button>
             </div>
 
@@ -695,14 +692,14 @@ export default function AdminPanelModal({
               {displayedUsers.length === 0 ? (
                 <div className="admin-empty">
                   {activeDirectoryTab === 'paid' && !searchQuery.trim() ? (
-                    <div style={{ display: 'grid', gap: 10, justifyItems: 'center' }}>
+                    <div className="admin-empty-actions">
                       <span>{t.adminNoPaidSubscribers}</span>
                       <button
                         type="button"
                         className="admin-quick-btn"
                         onClick={() => setActiveDirectoryTab('users')}
                       >
-                        {t.adminAllUsersTab} ({allUsersSorted.length})
+                        {t.adminAllUsersTab} ({formatLocalizedNumber(allUsersSorted.length, langCode)})
                       </button>
                     </div>
                   ) : (

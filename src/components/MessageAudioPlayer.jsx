@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  DEFAULT_SECOND_TTS_VOICE,
-  DEFAULT_TTS_VOICE,
   TTS_PRESET_VOICES,
+  TTS_SECOND_VOICE_STORAGE_KEY,
+  TTS_VOICE_CHANGE_EVENT,
+  TTS_VOICE_STORAGE_KEY,
   convertAudioPayloadToWavBlob,
   formatFriendlyTtsError,
-  pickDistinctSecondVoice
+  loadSavedSecondTtsVoice,
+  loadSavedTtsVoice,
+  normalizeTtsVoiceId,
+  pickDistinctSecondVoice,
+  saveSecondTtsVoice,
+  saveTtsVoice
 } from '../utils/audioWav.js';
 import { prepareTextForSpeech } from '../utils/voiceCall.js';
 import { resolveSpeechLocale } from '../utils/speechDictation.js';
@@ -71,14 +77,38 @@ function formatAudioDuration(seconds) {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
-export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t }) {
+function unlockMobileAudioContext() {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!window.__plusAiSharedAudioCtx) {
+      window.__plusAiSharedAudioCtx = new AudioCtx();
+    }
+    const ctx = window.__plusAiSharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+  } catch {
+    // Ignore audio context unlock failure.
+  }
+}
+
+export default function MessageAudioPlayer({ messageId, text, langCode = 'en', t }) {
   const [panelOpen, setPanelOpen] = useState(false);
-  const [voiceName, setVoiceName] = useState(DEFAULT_TTS_VOICE);
-  const [secondVoiceName, setSecondVoiceName] = useState(DEFAULT_SECOND_TTS_VOICE);
+  const [voiceName, setVoiceName] = useState(() => loadSavedTtsVoice());
+  const [secondVoiceName, setSecondVoiceName] = useState(() => loadSavedSecondTtsVoice(loadSavedTtsVoice()));
   const [dialogueMode, setDialogueMode] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [canUseDeviceVoice, setCanUseDeviceVoice] = useState(false);
   const [audioUrl, setAudioUrl] = useState('');
+  const [audioExt, setAudioExt] = useState('wav');
   const [browserSpeechActive, setBrowserSpeechActive] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -143,8 +173,38 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
         }
       }
     }
+    function handleGlobalVoiceChange(event) {
+      if (event?.detail?.sourceId === messageId) return;
+      const nextPrimary = event?.detail?.voiceName;
+      const nextSecondary = event?.detail?.secondVoiceName;
+      if (nextPrimary) {
+        const normalizedPrimary = normalizeTtsVoiceId(nextPrimary);
+        setVoiceName(normalizedPrimary);
+        if (nextSecondary) {
+          const normalizedSecondary = normalizeTtsVoiceId(nextSecondary, pickDistinctSecondVoice(normalizedPrimary));
+          setSecondVoiceName(
+            normalizedSecondary === normalizedPrimary
+              ? pickDistinctSecondVoice(normalizedPrimary)
+              : normalizedSecondary
+          );
+        }
+      }
+    }
+    function handleStorageSync(event) {
+      if (event?.key === TTS_VOICE_STORAGE_KEY || event?.key === TTS_SECOND_VOICE_STORAGE_KEY) {
+        const savedPrimary = loadSavedTtsVoice();
+        setVoiceName(savedPrimary);
+        setSecondVoiceName(loadSavedSecondTtsVoice(savedPrimary));
+      }
+    }
     window.addEventListener('plus-ai-tts-play', handleOtherAudioPlay);
-    return () => window.removeEventListener('plus-ai-tts-play', handleOtherAudioPlay);
+    window.addEventListener(TTS_VOICE_CHANGE_EVENT, handleGlobalVoiceChange);
+    window.addEventListener('storage', handleStorageSync);
+    return () => {
+      window.removeEventListener('plus-ai-tts-play', handleOtherAudioPlay);
+      window.removeEventListener(TTS_VOICE_CHANGE_EVENT, handleGlobalVoiceChange);
+      window.removeEventListener('storage', handleStorageSync);
+    };
   }, [clearBrowserSpeech, messageId]);
 
   const startBrowserSpeechFallback = useCallback((rawTextToSpeak, friendlyFallbackError) => {
@@ -229,6 +289,8 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
     const cleanText = typeof text === 'string' ? text.trim() : '';
     if (!cleanText) return;
 
+    unlockMobileAudioContext();
+
     if (abortRef.current) {
       abortRef.current.abort();
     }
@@ -242,14 +304,16 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
     setPanelOpen(true);
     setLoading(true);
     setErrorMsg('');
+    setCanUseDeviceVoice(false);
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
 
     try {
-      const effectiveSecond = nextSecondVoice === nextVoice
-        ? pickDistinctSecondVoice(nextVoice)
-        : nextSecondVoice;
+      const effectiveVoice = normalizeTtsVoiceId(nextVoice);
+      const effectiveSecond = nextSecondVoice === effectiveVoice
+        ? pickDistinctSecondVoice(effectiveVoice)
+        : normalizeTtsVoiceId(nextSecondVoice, pickDistinctSecondVoice(effectiveVoice));
 
       const res = await fetch('/api/tts', {
         method: 'POST',
@@ -257,11 +321,11 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
         signal: controller.signal,
         body: JSON.stringify({
           text: cleanText,
-          voiceName: nextVoice,
+          voiceName: effectiveVoice,
           secondVoiceName: effectiveSecond,
           dialogueMode: nextDialogue,
           langCode,
-          outputFormat: 'pcm'
+          outputFormat: 'wav'
         })
       });
 
@@ -272,9 +336,9 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
         throw apiError;
       }
 
-      const { blob, durationSeconds } = convertAudioPayloadToWavBlob(
+      const { blob, durationSeconds, mimeType: resolvedMime } = convertAudioPayloadToWavBlob(
         payload.audioBase64,
-        payload.mimeType || 'audio/L16;codec=pcm;rate=24000',
+        payload.mimeType || 'audio/wav',
         { sampleRate: payload.sampleRate || 24000 }
       );
 
@@ -284,6 +348,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
       revokeCurrentUrl();
       audioUrlRef.current = nextUrl;
       autoPlayNextRef.current = true;
+      setAudioExt(resolvedMime && resolvedMime.includes('mp') ? 'mp3' : 'wav');
       if (Number.isFinite(durationSeconds) && durationSeconds > 0) {
         setDuration(durationSeconds);
       }
@@ -294,18 +359,21 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
         err instanceof Error ? err.message : '',
         t.ttsError
       );
-      if (err?.errorCode !== 'USER_KEY_INVALID') {
-        startBrowserSpeechFallback(cleanText, friendlyMsg);
-      } else {
-        setErrorMsg(friendlyMsg);
-      }
+      setErrorMsg(friendlyMsg);
+      const supportsDeviceSpeech = (
+        err?.errorCode !== 'USER_KEY_INVALID'
+        && typeof window !== 'undefined'
+        && 'speechSynthesis' in window
+        && typeof SpeechSynthesisUtterance === 'function'
+      );
+      setCanUseDeviceVoice(supportsDeviceSpeech);
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
         setLoading(false);
       }
     }
-  }, [clearBrowserSpeech, dialogueMode, langCode, revokeCurrentUrl, secondVoiceName, startBrowserSpeechFallback, t.ttsError, text, voiceName]);
+  }, [clearBrowserSpeech, dialogueMode, langCode, revokeCurrentUrl, secondVoiceName, t.ttsError, text, voiceName]);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -323,6 +391,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
   }, [audioUrl, messageId]);
 
   function handleListenClick() {
+    unlockMobileAudioContext();
     if (!panelOpen) {
       setPanelOpen(true);
       if (!audioUrl && !loading) {
@@ -350,6 +419,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
   }
 
   function handleTogglePlayPause() {
+    unlockMobileAudioContext();
     const el = audioRef.current;
     if (!el || !audioUrl) return;
     if (el.paused) {
@@ -382,21 +452,27 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
   }
 
   function handleVoiceChange(event) {
-    const nextVoice = event.target.value;
+    const nextVoice = saveTtsVoice(event.target.value);
     let nextSecond = secondVoiceName;
-    if (dialogueMode && nextSecond === nextVoice) {
-      nextSecond = pickDistinctSecondVoice(nextVoice);
+    if (nextSecond === nextVoice) {
+      nextSecond = saveSecondTtsVoice(pickDistinctSecondVoice(nextVoice));
       setSecondVoiceName(nextSecond);
     }
     setVoiceName(nextVoice);
+    window.dispatchEvent(new CustomEvent(TTS_VOICE_CHANGE_EVENT, {
+      detail: { voiceName: nextVoice, secondVoiceName: nextSecond, sourceId: messageId }
+    }));
     if (panelOpen) {
       requestSynthesis({ nextVoice, nextSecondVoice: nextSecond, nextDialogue: dialogueMode });
     }
   }
 
   function handleSecondVoiceChange(event) {
-    const nextSecond = event.target.value;
+    const nextSecond = saveSecondTtsVoice(event.target.value);
     setSecondVoiceName(nextSecond);
+    window.dispatchEvent(new CustomEvent(TTS_VOICE_CHANGE_EVENT, {
+      detail: { voiceName, secondVoiceName: nextSecond, sourceId: messageId }
+    }));
     if (panelOpen && dialogueMode) {
       requestSynthesis({ nextVoice: voiceName, nextSecondVoice: nextSecond, nextDialogue: true });
     }
@@ -406,7 +482,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
     const nextDialogue = !dialogueMode;
     let nextSecond = secondVoiceName;
     if (nextDialogue && nextSecond === voiceName) {
-      nextSecond = pickDistinctSecondVoice(voiceName);
+      nextSecond = saveSecondTtsVoice(pickDistinctSecondVoice(voiceName));
       setSecondVoiceName(nextSecond);
     }
     setDialogueMode(nextDialogue);
@@ -497,13 +573,25 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
           {errorMsg && (
             <div className="tts-error-banner" role="alert">
               <span>{errorMsg}</span>
-              <button
-                type="button"
-                className="tts-retry-btn"
-                onClick={() => requestSynthesis()}
-              >
-                {t.updateAudio}
-              </button>
+              <div className="tts-error-actions">
+                <button
+                  type="button"
+                  className="tts-retry-btn"
+                  onClick={() => requestSynthesis()}
+                >
+                  {t.updateAudio}
+                </button>
+                {canUseDeviceVoice && (
+                  <button
+                    type="button"
+                    className="tts-retry-btn"
+                    data-testid="tts-device-voice-btn"
+                    onClick={() => startBrowserSpeechFallback(text, errorMsg)}
+                  >
+                    {isArabic ? 'صوت الجهاز' : 'Device voice'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -520,8 +608,8 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
               </button>
               <span className="tts-browser-note">
                 {isArabic
-                  ? 'يتم الاستماع عبر صوت المتصفح مؤقتاً.'
-                  : 'Playing via browser voice temporarily.'}
+                  ? 'يتم الاستماع عبر صوت الجهاز مؤقتاً.'
+                  : 'Playing via device voice temporarily.'}
               </span>
               <button
                 type="button"
@@ -538,7 +626,8 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
               <audio
                 ref={audioRef}
                 src={audioUrl}
-                preload="metadata"
+                preload="auto"
+                playsInline
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
                 onEnded={() => setIsPlaying(false)}
@@ -599,7 +688,7 @@ export default function MessageAudioPlayer({ messageId, text, langCode = 'ar', t
 
               <a
                 href={audioUrl}
-                download={`plus-ai-${dialogueMode ? 'dialogue' : 'voice'}.wav`}
+                download={`plus-ai-${dialogueMode ? 'dialogue' : 'voice'}.${audioExt}`}
                 className="tts-download-btn"
                 data-testid="tts-download"
               >

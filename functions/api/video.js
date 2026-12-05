@@ -30,8 +30,21 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key'
 };
 
-const VIDEO_NO_KEY_MESSAGE = 'تعذر تشغيل توليد الفيديو: لا يوجد مفتاح API مهيأ لهذا المسار.';
-const VIDEO_BILLING_REQUIRED_MESSAGE = 'تعذر توليد الفيديو: خدمة توليد الفيديو (gemini-omni-1.2-flash) تتطلب مفتاح API بفوترة مدفوعة مفعّلة.';
+const VIDEO_NO_KEY_MESSAGE = 'تعذر تشغيل توليد الفيديو حالياً، أعد المحاولة بعد قليل.';
+const VIDEO_BILLING_REQUIRED_MESSAGE = 'تعذر توليد الفيديو: خدمة توليد الفيديو تتطلب مفتاح API بفوترة مدفوعة مفعّلة.';
+
+function sanitizeVideoErrorMessage(rawMessage, fallbackMessage = 'تعذر إتمام طلب توليد الفيديو حالياً.') {
+  const clean = sanitizeSecretFromErrorMessage(typeof rawMessage === 'string' ? rawMessage : String(rawMessage || '')).trim();
+  if (
+    !clean
+    || clean.startsWith('{')
+    || clean.startsWith('[')
+    || /googleapis\.com|RESOURCE_EXHAUSTED|Quota exceeded|RATE_LIMIT_EXCEEDED|project_number|API\s*Key\s*Invalid|Internal\s*Server\s*Error|Error\s*\d{3}|generateContent|gemini-/i.test(clean)
+  ) {
+    return fallbackMessage;
+  }
+  return clean;
+}
 
 function json(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -95,7 +108,7 @@ function formatVideoApiError(error) {
   return {
     status: status || 502,
     errorCode: 'VIDEO_GENERATION_FAILED',
-    message: msg || 'تعذر إتمام طلب توليد الفيديو حالياً.'
+    message: sanitizeVideoErrorMessage(msg, 'تعذر إتمام طلب توليد الفيديو حالياً.')
   };
 }
 
@@ -267,7 +280,7 @@ export async function handleVideo(request, rawEnv, deps = {}) {
           ok: false,
           interactionId,
           status,
-          error: sanitizeSecretFromErrorMessage(rawErr)
+          error: sanitizeVideoErrorMessage(rawErr, 'تعذر إكمال توليد الفيديو.')
         }, 200);
       }
 

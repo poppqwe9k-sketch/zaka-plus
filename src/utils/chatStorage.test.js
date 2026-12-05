@@ -29,11 +29,13 @@ test('normalizes legacy settings to default بلس (plus-fast) while preserving 
   assert.equal(defaults.bugFixer, false);
   assert.equal(defaults.websiteBuilder, false);
   assert.equal(defaults.agentMode, false);
+  assert.equal(defaults.phoneControl, false);
   assert.equal(normalizeSettings({ darkMode: false }).darkMode, false);
   assert.equal(normalizeSettings({ smartCode: true }).smartCode, true);
   assert.equal(normalizeSettings({ bugFixer: true }).bugFixer, true);
   assert.equal(normalizeSettings({ websiteBuilder: true }).websiteBuilder, true);
   assert.equal(normalizeSettings({ agentMode: true }).agentMode, true);
+  assert.equal(normalizeSettings({ phoneControl: true }).phoneControl, true);
 
   const migrated = normalizeSettings({
     lang: 'ar',
@@ -366,6 +368,50 @@ test('prepareChatForFirestore preserves compact videoTask metadata while strippi
   assert.equal(prepared.messages[0].videoTask.status, 'completed');
   assert.equal('videoUrl' in prepared.messages[0].videoTask, false);
   assert.equal(prepared.messages[1].videoTask.status, 'cancelled');
+});
+
+test('prepareChatForFirestore preserves sanitized phoneControlTask and halts executing commands on sync', () => {
+  const prepared = prepareChatForFirestore(
+    {
+      id: 'chat-phone-1',
+      title: 'فتح واتساب',
+      createdAt: 1000,
+      updatedAt: 2000,
+      messages: [
+        {
+          id: 'm-pc-1',
+          role: 'assistant',
+          content: 'يرجى تأكيد فتح تطبيق واتساب.',
+          createdAt: 1900,
+          phoneControlTask: {
+            goal: 'افتح واتساب',
+            status: 'executing',
+            commands: [
+              {
+                commandId: 'pc_1',
+                toolName: 'open_app',
+                status: 'executing',
+                riskLevel: 'low',
+                actionTitle: 'فتح تطبيق WhatsApp',
+                actionSummary: 'تشغيل التطبيق',
+                targetSummary: 'WhatsApp (com.whatsapp)',
+                params: { app_name: 'WhatsApp' },
+                androidIntent: { action: 'android.intent.action.MAIN', packageName: 'com.whatsapp' },
+                kotlinSnippet: 'startActivity(intent)',
+                jsonPayload: '{}'
+              }
+            ]
+          }
+        }
+      ]
+    },
+    'uid-phone-owner'
+  );
+
+  assert.equal(prepared.messages.length, 1);
+  assert.equal(prepared.messages[0].phoneControlTask.status, 'stopped_emergency');
+  assert.equal(prepared.messages[0].phoneControlTask.commands[0].status, 'stopped_emergency');
+  assert.equal(prepared.messages[0].phoneControlTask.commands[0].androidIntent.packageName, 'com.whatsapp');
 });
 
 

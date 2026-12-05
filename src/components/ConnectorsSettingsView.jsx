@@ -5,8 +5,11 @@ import {
   resolveConnectorsCopy
 } from '../shared/connectorsCatalog.js';
 import {
+  getConnectorPlatformSpec,
+  isGoogleOAuthConnectorId,
   isLiveApiConnectorId,
   validateGitHubToken,
+  validatePlatformConnectInput,
   validateTelegramBotToken,
   validateTelegramSendInput
 } from '../shared/liveConnectors.js';
@@ -24,7 +27,7 @@ function GoogleOfficialMark() {
       version="1.1"
       xmlns="http://www.w3.org/2000/svg"
       viewBox="0 0 48 48"
-      style={{ display: 'block', width: 18, height: 18 }}
+      className="gsi-google-mark"
       aria-hidden="true"
     >
       <path
@@ -77,8 +80,8 @@ export default function ConnectorsSettingsView({
   const [tgChatId, setTgChatId] = useState('');
   const [tgMessage, setTgMessage] = useState(
     isArabic
-      ? 'مرحباً! هذه رسالة اختبارية من تطبيق ذكاء بلس 🚀'
-      : 'Hello! Test message from Thaka Plus 🚀'
+      ? 'مرحباً! هذه رسالة اختبارية من تطبيق Plus AI 🚀'
+      : 'Hello! Test message from Plus AI 🚀'
   );
   const [tgSendBusy, setTgSendBusy] = useState(false);
   const [tgSendStatus, setTgSendStatus] = useState(null);
@@ -90,13 +93,28 @@ export default function ConnectorsSettingsView({
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleStatus, setGoogleStatus] = useState(null);
 
+  const [platformDrafts, setPlatformDrafts] = useState({});
+  const [platformBusyId, setPlatformBusyId] = useState('');
+  const [platformStatuses, setPlatformStatuses] = useState({});
+
   const tgBot = liveState?.telegram?.bot || null;
   const tgToken = liveState?.telegram?.token || '';
   const ghAccount = liveState?.github?.account || null;
   const workspace = liveState?.workspace || null;
+  const accounts = liveState?.accounts || {};
 
   function toggleExpandLiveBox(connectorId) {
     setExpandedLiveId((prev) => (prev === connectorId ? '' : connectorId));
+  }
+
+  function updatePlatformDraft(connectorId, field, value) {
+    setPlatformDrafts((prev) => ({
+      ...prev,
+      [connectorId]: {
+        ...(prev[connectorId] || {}),
+        [field]: value
+      }
+    }));
   }
 
   async function handleVerifyTelegram(event) {
@@ -123,7 +141,7 @@ export default function ConnectorsSettingsView({
       }
 
       onUpdateLiveState?.((prev) => ({
-        ...prev,
+        ...(prev || {}),
         telegram: { token: check.token, bot: data.bot }
       }));
       onEnsureConnected?.('telegram');
@@ -186,7 +204,7 @@ export default function ConnectorsSettingsView({
   }
 
   function handleDisconnectTelegram() {
-    onUpdateLiveState?.((prev) => ({ ...prev, telegram: null }));
+    onUpdateLiveState?.((prev) => ({ ...(prev || {}), telegram: null }));
     setTgStatus(null);
     setTgSendStatus(null);
   }
@@ -215,7 +233,7 @@ export default function ConnectorsSettingsView({
       }
 
       onUpdateLiveState?.((prev) => ({
-        ...prev,
+        ...(prev || {}),
         github: { account: data.account }
       }));
       onEnsureConnected?.('github');
@@ -234,11 +252,11 @@ export default function ConnectorsSettingsView({
   }
 
   function handleDisconnectGitHub() {
-    onUpdateLiveState?.((prev) => ({ ...prev, github: null }));
+    onUpdateLiveState?.((prev) => ({ ...(prev || {}), github: null }));
     setGhStatus(null);
   }
 
-  async function handleConnectGoogleWorkspace() {
+  async function handleConnectGoogleWorkspace(triggerConnectorId = '') {
     if (googleBusy) return;
     setGoogleBusy(true);
     setGoogleStatus({
@@ -250,7 +268,7 @@ export default function ConnectorsSettingsView({
       const { user, accessToken } = await signInWithGoogleWorkspace();
       const overview = await fetchWorkspaceOverview(accessToken);
       onUpdateLiveState?.((prev) => ({
-        ...prev,
+        ...(prev || {}),
         workspace: {
           email: overview.gmail.emailAddress || user?.email || '',
           displayName: user?.displayName || '',
@@ -260,6 +278,9 @@ export default function ConnectorsSettingsView({
           driveGranted: overview.driveGranted
         }
       }));
+      if (triggerConnectorId && isGoogleOAuthConnectorId(triggerConnectorId)) {
+        onEnsureConnected?.(triggerConnectorId);
+      }
       onEnsureConnected?.('gmail');
       onEnsureConnected?.('google-drive');
       setGoogleStatus({
@@ -284,14 +305,14 @@ export default function ConnectorsSettingsView({
   async function handleRefreshGoogleWorkspace() {
     const token = getWorkspaceAccessToken();
     if (!token) {
-      await handleConnectGoogleWorkspace();
+      await handleConnectGoogleWorkspace(expandedLiveId);
       return;
     }
     setGoogleBusy(true);
     try {
       const overview = await fetchWorkspaceOverview(token);
       onUpdateLiveState?.((prev) => ({
-        ...prev,
+        ...(prev || {}),
         workspace: {
           ...(prev?.workspace || {}),
           email: overview.gmail.emailAddress || prev?.workspace?.email || '',
@@ -303,7 +324,7 @@ export default function ConnectorsSettingsView({
       }));
       setGoogleStatus({
         ok: true,
-        text: isArabic ? 'تم تحديث بيانات Gmail و Drive الفعلي بنجاح.' : 'Workspace data refreshed.'
+        text: isArabic ? 'تم تحديث بيانات Google المتصلة بنجاح.' : 'Google Workspace data refreshed.'
       });
     } catch (err) {
       setGoogleStatus({
@@ -317,8 +338,106 @@ export default function ConnectorsSettingsView({
 
   function handleDisconnectGoogleWorkspace() {
     clearWorkspaceAccessToken();
-    onUpdateLiveState?.((prev) => ({ ...prev, workspace: null }));
+    onUpdateLiveState?.((prev) => ({ ...(prev || {}), workspace: null }));
     setGoogleStatus(null);
+  }
+
+  async function handleVerifyGenericPlatform(event, item) {
+    event?.preventDefault();
+    const connectorId = item.id;
+    if (platformBusyId) return;
+
+    const draft = platformDrafts[connectorId] || {};
+    const check = validatePlatformConnectInput(connectorId, {
+      token: draft.token || '',
+      secondary: draft.secondary || ''
+    });
+    if (!check.valid) {
+      setPlatformStatuses((prev) => ({ ...prev, [connectorId]: { ok: false, text: check.error } }));
+      return;
+    }
+
+    setPlatformBusyId(connectorId);
+    setPlatformStatuses((prev) => ({
+      ...prev,
+      [connectorId]: {
+        ok: true,
+        pending: true,
+        text: isArabic ? `جاري التحقق والربط مع ${item.name}...` : `Connecting to ${item.name}...`
+      }
+    }));
+
+    try {
+      const res = await fetch('/api/connectors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'platform_verify',
+          connectorId,
+          token: check.token,
+          secondary: check.secondary
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.account) {
+        setPlatformStatuses((prev) => ({
+          ...prev,
+          [connectorId]: {
+            ok: false,
+            text: data?.error || (isArabic ? `تعذر الربط مع ${item.name}.` : `Failed to verify ${item.name}.`)
+          }
+        }));
+        return;
+      }
+
+      onUpdateLiveState?.((prev) => ({
+        ...(prev || {}),
+        accounts: {
+          ...(prev?.accounts || {}),
+          [connectorId]: {
+            ...data.account,
+            verifiedAt: Date.now()
+          }
+        }
+      }));
+      onEnsureConnected?.(connectorId);
+      setPlatformDrafts((prev) => ({ ...prev, [connectorId]: { token: '', secondary: '' } }));
+      setPlatformStatuses((prev) => ({
+        ...prev,
+        [connectorId]: {
+          ok: true,
+          text: isArabic
+            ? `تم ربط ${item.name} بنجاح (${data.account.label})`
+            : `Connected ${item.name} (${data.account.label})`
+        }
+      }));
+    } catch {
+      setPlatformStatuses((prev) => ({
+        ...prev,
+        [connectorId]: {
+          ok: false,
+          text: isArabic ? `تعذر الاتصال بخادم ${item.name} حالياً.` : `Failed to reach ${item.name}.`
+        }
+      }));
+    } finally {
+      setPlatformBusyId('');
+    }
+  }
+
+  function handleDisconnectGenericPlatform(connectorId) {
+    onUpdateLiveState?.((prev) => {
+      const nextAccounts = { ...(prev?.accounts || {}) };
+      delete nextAccounts[connectorId];
+      return {
+        ...(prev || {}),
+        accounts: nextAccounts
+      };
+    });
+    setPlatformStatuses((prev) => {
+      const next = { ...prev };
+      delete next[connectorId];
+      return next;
+    });
   }
 
   function getLiveBadgeText(connectorId) {
@@ -328,8 +447,11 @@ export default function ConnectorsSettingsView({
     if (connectorId === 'github' && ghAccount) {
       return `@${ghAccount.login}`;
     }
-    if ((connectorId === 'gmail' || connectorId === 'google-drive') && workspace?.email) {
+    if (isGoogleOAuthConnectorId(connectorId) && workspace?.email) {
       return workspace.email;
+    }
+    if (accounts[connectorId]?.label) {
+      return accounts[connectorId].label;
     }
     return '';
   }
@@ -337,12 +459,14 @@ export default function ConnectorsSettingsView({
   function isLiveConnected(connectorId) {
     if (connectorId === 'telegram') return Boolean(tgBot && tgToken);
     if (connectorId === 'github') return Boolean(ghAccount);
-    if (connectorId === 'gmail' || connectorId === 'google-drive') return Boolean(workspace?.email);
-    return false;
+    if (isGoogleOAuthConnectorId(connectorId)) return Boolean(workspace?.email);
+    return Boolean(accounts[connectorId]?.label);
   }
 
-  function renderLivePanel(connectorId) {
+  function renderLivePanel(item) {
+    const connectorId = item.id;
     if (expandedLiveId !== connectorId) return null;
+    const spec = getConnectorPlatformSpec(connectorId);
 
     if (connectorId === 'telegram') {
       return (
@@ -356,6 +480,16 @@ export default function ConnectorsSettingsView({
                   ? 'أدخل رمز البوت (Bot Token) من @BotFather للربط والتحقق الحي عبر Telegram Bot API:'
                   : 'Enter your @BotFather token to connect live via Telegram Bot API:')}
           </div>
+          {!tgBot && spec?.portalUrl && (
+            <a
+              href={spec.portalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="connector-live-portal-link"
+            >
+              {isArabic ? 'فتح @BotFather لإنشاء توكن ↗' : 'Open @BotFather ↗'}
+            </a>
+          )}
 
           {!tgBot ? (
             <form className="connector-live-form" onSubmit={handleVerifyTelegram}>
@@ -470,6 +604,16 @@ export default function ConnectorsSettingsView({
                   ? 'أدخل GitHub Personal Access Token (ghp_... أو github_pat_...) للتحقق الحي من حسابك:'
                   : 'Enter your GitHub Personal Access Token (ghp_...) to verify your account live:')}
           </div>
+          {!ghAccount && spec?.portalUrl && (
+            <a
+              href={spec.portalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="connector-live-portal-link"
+            >
+              {isArabic ? 'إنشاء توكن في GitHub ↗' : 'Get GitHub Token ↗'}
+            </a>
+          )}
 
           {!ghAccount ? (
             <form className="connector-live-form" onSubmit={handleVerifyGitHub}>
@@ -522,17 +666,17 @@ export default function ConnectorsSettingsView({
       );
     }
 
-    if (connectorId === 'gmail' || connectorId === 'google-drive') {
+    if (isGoogleOAuthConnectorId(connectorId)) {
       return (
         <div className="connector-live-box" data-testid={`live-panel-${connectorId}`}>
           <div className="connector-live-hint">
             {workspace?.email
               ? (isArabic
-                  ? `حساب Google متصل فعلياً: ${workspace.email}`
-                  : `Connected Google account: ${workspace.email}`)
+                  ? `حساب Google متصل فعلياً بخدمات ${item.name}: ${workspace.email}`
+                  : `Connected Google account for ${item.name}: ${workspace.email}`)
               : (isArabic
-                  ? 'اربط حسابك الرسمي للوصول المباشر والآمن إلى Gmail و Google Drive بإذنك:'
-                  : 'Sign in with Google to connect Gmail and Google Drive with your permission:')}
+                  ? `اربط حسابك الرسمي للوصول المباشر والآمن إلى ${item.name} وخدمات Google بإذنك:`
+                  : `Sign in with Google to connect ${item.name} and Google Workspace with your permission:`)}
           </div>
 
           {!workspace?.email ? (
@@ -541,7 +685,7 @@ export default function ConnectorsSettingsView({
                 type="button"
                 className="gsi-material-button"
                 data-testid={`google-workspace-signin-${connectorId}`}
-                onClick={handleConnectGoogleWorkspace}
+                onClick={() => handleConnectGoogleWorkspace(connectorId)}
                 disabled={googleBusy}
               >
                 <span className="gsi-material-button-state" />
@@ -617,7 +761,107 @@ export default function ConnectorsSettingsView({
       );
     }
 
-    return null;
+    if (!spec) return null;
+
+    const linkedAccount = accounts[connectorId] || null;
+    const draft = platformDrafts[connectorId] || { token: '', secondary: '' };
+    const status = platformStatuses[connectorId] || null;
+    const isBusy = platformBusyId === connectorId;
+    const isServiceLink = spec.mode === 'service_link';
+    const isDual = spec.mode === 'dual_field';
+    const isTokenSecret = spec.mode === 'api_token' || spec.mode === 'dual_field';
+
+    return (
+      <div className="connector-live-box" data-testid={`live-panel-${connectorId}`}>
+        <div className="connector-live-hint">
+          {linkedAccount
+            ? (isArabic
+                ? `متصل فعلياً بمنصة ${item.name}: ${linkedAccount.label}${linkedAccount.detail ? ` (${linkedAccount.detail})` : ''}`
+                : `Connected to ${item.name}: ${linkedAccount.label}${linkedAccount.detail ? ` (${linkedAccount.detail})` : ''}`)
+            : (isArabic ? spec.hintAr : spec.hintEn)}
+        </div>
+
+        {!linkedAccount && spec.portalUrl && (
+          <a
+            href={spec.portalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="connector-live-portal-link"
+          >
+            {isArabic ? `فتح منصة ${item.name} / الحصول على التوكن ↗` : `Open ${item.name} Portal ↗`}
+          </a>
+        )}
+
+        {!linkedAccount ? (
+          <form className="connector-live-form" onSubmit={(e) => handleVerifyGenericPlatform(e, item)}>
+            {!isServiceLink && (
+              <div className={isDual ? 'connector-live-field-stack' : 'connector-live-form'} style={isDual ? undefined : { flex: 1 }}>
+                {isDual && (
+                  <input
+                    type="text"
+                    className="connector-live-input"
+                    data-testid={`platform-secondary-${connectorId}`}
+                    dir="ltr"
+                    value={draft.secondary || ''}
+                    onChange={(e) => updatePlatformDraft(connectorId, 'secondary', e.target.value)}
+                    placeholder={spec.secondaryPlaceholder || ''}
+                    aria-label={isArabic ? (spec.secondaryLabelAr || item.name) : (spec.secondaryLabelEn || item.name)}
+                    autoComplete="off"
+                  />
+                )}
+                <input
+                  type={isTokenSecret ? 'password' : 'text'}
+                  className="connector-live-input"
+                  data-testid={`platform-token-${connectorId}`}
+                  dir="ltr"
+                  value={draft.token || ''}
+                  onChange={(e) => updatePlatformDraft(connectorId, 'token', e.target.value)}
+                  placeholder={spec.placeholder || ''}
+                  aria-label={`${item.name} credentials`}
+                  autoComplete="off"
+                />
+              </div>
+            )}
+            <button
+              type="submit"
+              className="connector-live-submit"
+              data-testid={`platform-verify-btn-${connectorId}`}
+              disabled={isBusy}
+            >
+              {isBusy
+                ? (isArabic ? 'جاري التحقق...' : 'Verifying...')
+                : (isServiceLink
+                    ? (isArabic ? 'ربط واختبار مباشر' : 'Connect & Verify')
+                    : (isArabic ? 'تأكيد وربط' : 'Verify & Connect'))}
+            </button>
+          </form>
+        ) : (
+          <div className="connector-live-connected-bar">
+            <span className="connector-live-account-pill" dir="ltr">
+              {linkedAccount.label}{linkedAccount.detail ? ` · ${linkedAccount.detail}` : ''}
+            </span>
+            <button
+              type="button"
+              className="connector-live-disconnect"
+              data-testid={`platform-disconnect-${connectorId}`}
+              onClick={() => handleDisconnectGenericPlatform(connectorId)}
+            >
+              {isArabic ? `إلغاء ربط ${item.name}` : `Disconnect ${item.name}`}
+            </button>
+          </div>
+        )}
+
+        {status && (
+          <div
+            className={`connector-live-status ${status.ok ? 'is-ok' : 'is-err'}`}
+            data-testid={`platform-status-${connectorId}`}
+            role="status"
+          >
+            {status.text}
+          </div>
+        )}
+      </div>
+    );
   }
 
   return (
@@ -737,7 +981,7 @@ export default function ConnectorsSettingsView({
                         >
                           {liveConnected
                             ? (isArabic ? 'متصل ✅' : 'Connected ✅')
-                            : (isArabic ? 'ربط API' : 'Connect API')}
+                            : (isArabic ? 'ربط المنصة' : 'Connect')}
                         </button>
                       )}
 
@@ -753,7 +997,7 @@ export default function ConnectorsSettingsView({
                       </button>
                     </div>
                   </div>
-                  {supportsLiveApi && renderLivePanel(item.id)}
+                  {supportsLiveApi && renderLivePanel(item)}
                 </div>
               );
             })

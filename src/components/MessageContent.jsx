@@ -72,7 +72,7 @@ export default function MessageContent({
 
   const segments = parseMessageSegments(content);
   if (segments.length === 1 && segments[0].type === 'text' && !segments[0].content.includes('`')) {
-    return <div className="message-text">{segments[0].content}</div>;
+    return <div className="message-text" dir="auto">{segments[0].content}</div>;
   }
 
   return (
@@ -103,7 +103,7 @@ export default function MessageContent({
 
         const inlineParts = splitInlineCode(segment.content);
         return (
-          <div key={`text-${index}`} className="message-text-prose">
+          <div key={`text-${index}`} className="message-text-prose" dir="auto">
             {inlineParts.map((part, partIdx) => (
               part.type === 'inline-code' ? (
                 <code key={`ic-${partIdx}`} className="inline-code" dir="ltr">

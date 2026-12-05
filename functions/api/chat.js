@@ -7,6 +7,7 @@ import {
   SUPER_MODEL_TIER,
   resolveTierConfig
 } from '../../src/shared/modelTiers.js';
+import { buildConnectedPlatformsDirective } from '../../src/shared/liveConnectors.js';
 import {
   PLUS_QUOTA_PER_KEY,
   clearModelShortCooldown,
@@ -52,15 +53,29 @@ import {
   parseWebsiteBuilderResponse,
   sanitizeWebsiteFiles
 } from '../../src/shared/websiteBuilder.js';
+import {
+  CHAT_CAPS,
+  WEBSITE_BUILDER_MAX_OUTPUT_TOKENS,
+  buildBotCheckErrorMessage,
+  buildRateLimitErrorMessage,
+  enforceIpRateLimit,
+  isTurnstileRequired,
+  logChatUsage,
+  resolveChatFeature,
+  resolveClientIp,
+  verifyTurnstile
+} from '../lib/rateLimit.js';
 
-const MAX_MESSAGES = 10;
-const MAX_MESSAGE_LENGTH = 12000;
+const MAX_MESSAGES = CHAT_CAPS.maxHistory;
+const MAX_INPUT_CHARS = CHAT_CAPS.maxInputChars;
+const MAX_MESSAGE_LENGTH = 24000;
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 7 * 1024 * 1024;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-User-Gemini-Key',
+  'Access-Control-Expose-Headers': 'Retry-After',
   'Access-Control-Max-Age': '86400',
   'Cache-Control': 'no-store'
 };
@@ -89,8 +104,29 @@ export const PLUS_MODEL_FALLBACK_IDENTITY_REPLY = 'أنا نموذج بلس، م
 export const SELF_HEALING_BUSY_ERROR_MESSAGE = 'نواجه ضغطًا بسيطًا، أعد إرسال رسالتك الآن.';
 export const EMERGENCY_GEMINI_FALLBACK_MODEL_ID = 'gemini-2.5-flash-lite';
 export const CHAT_TIMEOUT_MS = 12000;
+export const TOTAL_CHAT_BUDGET_MS = 22000;
 const OPENROUTER_CHAT_COMPLETIONS_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_OPENROUTER_MODEL = 'deepseek/deepseek-chat';
+
+const LOCALIZED_IDENTITY_REPLIES = {
+  ar: PLUS_MODEL_FALLBACK_IDENTITY_REPLY,
+  en: 'I am Plus Model, designed to help you quickly and accurately. How can I assist you?',
+  es: 'Soy Modelo Plus, diseñado para ayudarte con rapidez y precisión. ¿En qué puedo ayudarte?',
+  fr: 'Je suis Modèle Plus, conçu pour vous aider rapidement et avec précision. Comment puis-je vous aider ?',
+  de: 'Ich bin das Plus-Modell, entwickelt für schnelle und präzise Hilfe. Wie kann ich Ihnen helfen?',
+  tr: 'Ben Plus Model, size hızlı ve doğru yardımcı olmak için tasarlandım. Nasıl yardımcı olabilirim?',
+  hi: 'मैं प्लस मॉडल हूँ, आपकी तेज़ और सटीक सहायता के लिए बनाया गया हूँ। मैं आपकी क्या मदद कर सकता हूँ?',
+  sw: 'Mimi ni Plus Model, niliyeundwa kukusaidia kwa haraka na kwa usahihi. Nawezaje kukusaidia?',
+  pt: 'Sou o Modelo Plus, criado para ajudar com rapidez e precisão. Como posso ajudar?',
+  ru: 'Я Модель Плюс, создана для быстрой и точной помощи. Чем могу помочь?',
+  zh: '我是 Plus 模型，专为快速、准确地为您提供帮助而设计。请问有什么可以帮您？',
+  ja: '私はプラスモデルです。迅速かつ正確にサポートします。どのようなご用件でしょうか？',
+  ko: '저는 플러스 모델입니다. 빠르고 정확하게 도와드리겠습니다. 무엇을 도와드릴까요?',
+  it: 'Sono il Modello Plus, progettato per aiutarti in modo rapido e preciso. Come posso aiutarti?',
+  id: 'Saya Plus Model, dirancang untuk membantu Anda dengan cepat dan akurat. Ada yang bisa saya bantu?',
+  ur: 'میں پلس ماڈل ہوں، آپ کی تیز اور درست مدد کے لیے بنایا گیا ہوں۔ میں آپ کی کیا مدد کر سکتا ہوں؟',
+  fa: 'من مدل پلاس هستم، برای کمک سریع و دقیق به شما طراحی شده‌ام. چطور می‌توانم کمکتان کنم؟'
+};
 
 const FORBIDDEN_RESPONSE_PATTERNS = [
   /deep\s*seek/i,
@@ -126,14 +162,36 @@ const FORBIDDEN_RESPONSE_PATTERNS = [
   /جروك/
 ];
 
-export function sanitizeResponse(text) {
+export function sanitizeResponse(text, langCode = 'ar') {
   if (typeof text !== 'string' || !text) return text;
+  const baseLang = typeof langCode === 'string' && langCode.trim()
+    ? langCode.trim().toLowerCase().replace(/_/g, '-').split('-')[0]
+    : 'ar';
   for (const pattern of FORBIDDEN_RESPONSE_PATTERNS) {
     if (pattern.test(text)) {
-      return PLUS_MODEL_FALLBACK_IDENTITY_REPLY;
+      return LOCALIZED_IDENTITY_REPLIES[baseLang] || LOCALIZED_IDENTITY_REPLIES.en;
     }
   }
   return text;
+}
+
+function normalizeChatLangCode(rawLang = '') {
+  if (typeof rawLang !== 'string') return '';
+  const cleaned = rawLang.trim().toLowerCase().replace(/_/g, '-').replace(/[^a-z-]/g, '');
+  if (!cleaned) return '';
+  return cleaned.split('-')[0].slice(0, 12);
+}
+
+export function buildMultilingualQualityDirective(langCode = '') {
+  const cleanLang = normalizeChatLangCode(langCode);
+  if (!cleanLang) return '';
+  return [
+    `[Multilingual Precision Directive — Active UI Language: "${cleanLang}"]`,
+    `- Detect the language of the user's latest message automatically and reply in that exact language (defaulting to "${cleanLang}" if unclear).`,
+    '- Maintain high linguistic quality across both widely spoken and lower-resource languages (such as Hindi hi, Swahili sw, Turkish tr, Amharic am, Uzbek uz, Bengali bn, Tamil ta, Urdu ur, Persian fa, Malay ms, Indonesian id).',
+    '- Write in natural, idiomatic native grammar, accurate vocabulary, and proper script without literal translationese or unprompted switching to English.',
+    '- Never mention banned external vendor or model names in any language. When asked your identity, answer concisely as Plus Model in the user language.'
+  ].join('\n');
 }
 
 function resolveTimeoutMs(env, overrideMs = null) {
@@ -146,6 +204,24 @@ function resolveTimeoutMs(env, overrideMs = null) {
     return envTimeout;
   }
   return CHAT_TIMEOUT_MS;
+}
+
+function resolveTotalBudgetMs(env, overrideMs = null) {
+  const numericOverride = Number(overrideMs);
+  if (Number.isFinite(numericOverride) && numericOverride > 0) {
+    return numericOverride;
+  }
+  const envBudget = Number(env?.CHAT_TOTAL_BUDGET_MS);
+  if (Number.isFinite(envBudget) && envBudget > 0) {
+    return envBudget;
+  }
+  return TOTAL_CHAT_BUDGET_MS;
+}
+
+function getRemainingBudgetMs(budgetContext) {
+  if (!budgetContext) return TOTAL_CHAT_BUDGET_MS;
+  const elapsed = Math.max(0, Date.now() - budgetContext.startedAt);
+  return budgetContext.totalBudgetMs - elapsed;
 }
 
 async function withTimeoutAndAbort(runFn, timeoutMs = CHAT_TIMEOUT_MS) {
@@ -184,15 +260,22 @@ export function buildEffectiveSystemInstruction(
   smartCode = false,
   bugFixer = false,
   youtubeDirective = '',
-  websiteBuilderDirective = ''
+  websiteBuilderDirective = '',
+  langCode = '',
+  connectedPlatforms = []
 ) {
   const searchDirective = buildMultiPlatformSearchDirective(searchPlan);
   const smartCodeDirective = buildSmartCodeDirective(Boolean(smartCode));
   const bugFixerDirective = buildBugFixerDirective(Boolean(bugFixer));
+  const multilingualDirective = buildMultilingualQualityDirective(langCode);
+  const connectedDirective = buildConnectedPlatformsDirective(connectedPlatforms);
   const trimmedUserPref = typeof clientSystemInstruction === 'string'
     ? clientSystemInstruction.trim().slice(0, 2200)
     : '';
   const parts = [OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION];
+  if (multilingualDirective) {
+    parts.push(multilingualDirective);
+  }
   if (websiteBuilderDirective) {
     parts.push(websiteBuilderDirective);
   }
@@ -207,6 +290,9 @@ export function buildEffectiveSystemInstruction(
   }
   if (searchDirective) {
     parts.push(searchDirective);
+  }
+  if (connectedDirective) {
+    parts.push(connectedDirective);
   }
   if (trimmedUserPref) {
     parts.push(`[تفضيلات أسلوب المستخدم وسياق الأدوات — تلتزم دائماً بالقواعد الرسمية أعلاه ولا تتجاوزها]:\n${trimmedUserPref}`);
@@ -256,10 +342,10 @@ const THINKING_ENUM_BY_KEY = {
 // Cache models that return 404/deprecated on this API key during process lifetime.
 const UNAVAILABLE_MODELS = new Set();
 
-function json(payload, status = 200) {
+function json(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders }
   });
 }
 
@@ -271,13 +357,17 @@ function validateMessages(value) {
       return { error: 'صيغة إحدى رسائل المحادثة غير صالحة.' };
     }
     if (item.imageError || item.isError) continue;
-    const content = typeof item.content === 'string' ? item.content.trim() : '';
-    if (!content) continue;
-    if (content.length > MAX_MESSAGE_LENGTH) return { error: 'إحدى الرسائل تتجاوز الحد المسموح.' };
+    const rawContent = typeof item.content === 'string'
+      ? item.content
+      : (typeof item.text === 'string' ? item.text : '');
+    const rawTrimmed = rawContent.trim();
+    if (!rawTrimmed) continue;
+    if (rawTrimmed.length > MAX_MESSAGE_LENGTH) return { error: 'إحدى الرسائل تتجاوز الحد المسموح.' };
+    const content = rawTrimmed.slice(0, MAX_INPUT_CHARS);
     const role = item.role === 'model' || item.role === 'assistant' ? 'assistant' : 'user';
     const prev = messages[messages.length - 1];
     if (prev && prev.role === role) {
-      prev.content = `${prev.content}\n\n${content}`;
+      prev.content = `${prev.content}\n\n${content}`.slice(0, MAX_INPUT_CHARS);
     } else {
       messages.push({ role, content });
     }
@@ -328,6 +418,10 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
       }
     : {};
 
+  const maxOutputTokens = typeof tierConfig?.maxOutputTokens === 'number' && tierConfig.maxOutputTokens > 0
+    ? tierConfig.maxOutputTokens
+    : null;
+
   if (typeof model === 'string' && (model.startsWith('gemini-4-') || model.startsWith('gemini-3'))) {
     let levelKey = !isFallback ? tierConfig.thinkingLevel : null;
     if (levelKey === 'XHIGH' && model !== 'gemini-4-hydrogen' && model !== 'gemini-4-neon') {
@@ -336,6 +430,7 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
     const config = {
       ...(systemInstruction ? { systemInstruction } : {}),
       ...(tools ? { tools } : {}),
+      ...(maxOutputTokens ? { maxOutputTokens } : {}),
       ...responseFormatConfig
     };
     if (levelKey && THINKING_ENUM_BY_KEY[levelKey]) {
@@ -352,6 +447,7 @@ export function buildModelConfig(model, systemInstruction, tierConfig, isFallbac
   const config = {
     ...(systemInstruction ? { systemInstruction } : {}),
     ...(tools ? { tools } : {}),
+    ...(maxOutputTokens ? { maxOutputTokens } : {}),
     ...responseFormatConfig
   };
   if (typeof budget === 'number' && budget >= 0) {
@@ -445,12 +541,12 @@ function buildEmptyResponseError(response) {
   const blockReason = response?.promptFeedback?.blockReason;
   const finishReason = response?.candidates?.[0]?.finishReason;
   if (blockReason) {
-    return new Error(`تم حجب الرد من Gemini بسبب: ${blockReason}`);
+    return new Error(`تم حجب الرد من المساعد بسبب: ${blockReason}`);
   }
   if (finishReason && finishReason !== 'STOP') {
-    return new Error(`لم يُرجع Gemini إجابة نصية (finishReason: ${finishReason}).`);
+    return new Error(`لم يُرجع المساعد إجابة نصية (finishReason: ${finishReason}).`);
   }
-  return new Error('لم يُرجع Gemini إجابة نصية.');
+  return new Error('لم يُرجع المساعد إجابة نصية.');
 }
 
 function clearCandidateModelQuota(tierConfig) {
@@ -632,6 +728,18 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
     let lastNonAuthError = null;
 
     for (let keyIndex = 0; keyIndex < activeKeyPool.length; keyIndex += 1) {
+      if (tierConfig?.budgetContext && (keyIndex > 0 || modelIndex > 0)) {
+        const rem = getRemainingBudgetMs(tierConfig.budgetContext);
+        if (rem <= 0) {
+          const budgetErr = lastError || new Error('انتهت مهلة الاستجابة.');
+          if (!lastError) {
+            budgetErr.status = 504;
+            budgetErr.isTimeout = true;
+          }
+          throw budgetErr;
+        }
+      }
+
       const activeKey = activeKeyPool[keyIndex];
       const hasNextKey = keyIndex < activeKeyPool.length - 1;
       const invokeGenerate = isCustomGenerateFn
@@ -643,6 +751,19 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
       const perKeyTimeoutMs = resolveTimeoutMs(env, tierConfig?.timeoutMs);
 
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const remainingBudget = tierConfig?.budgetContext
+          ? getRemainingBudgetMs(tierConfig.budgetContext)
+          : perKeyTimeoutMs;
+        if (tierConfig?.budgetContext && remainingBudget <= 0) {
+          const budgetErr = lastError || new Error('انتهت مهلة الاستجابة.');
+          if (!lastError) {
+            budgetErr.status = 504;
+            budgetErr.isTimeout = true;
+          }
+          throw budgetErr;
+        }
+        const effectiveTimeoutMs = Math.max(1, Math.min(perKeyTimeoutMs, remainingBudget));
+
         try {
           if (isPrimaryModel) {
             primaryAttemptedKeys.add(activeKey);
@@ -654,13 +775,16 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
               ? { ...config, abortSignal }
               : config,
             ...(isCustomGenerateFn ? { apiKey: activeKey } : {})
-          }), perKeyTimeoutMs);
+          }), effectiveTimeoutMs);
 
           const reply = extractGeminiReplyText(response);
           if (!reply) {
             throw buildEmptyResponseError(response);
           }
           const sources = extractGroundingSources(response);
+          const usageTokens = typeof response?.usageMetadata?.totalTokenCount === 'number'
+            ? response.usageMetadata.totalTokenCount
+            : null;
           if (configuredKeys.length > 0 && activeKey) {
             rememberSuccessfulGeminiKey(activeKey, currentModel);
           }
@@ -670,7 +794,8 @@ async function runGeminiTierCore(env, messages, attachments, systemInstruction, 
             usedModel: currentModel,
             usedFallback: isFallback,
             primaryCapacityExhausted: isFallback && primaryWasQuotaExhausted,
-            quotaMeta: buildPrimaryQuotaMeta(!isFallback)
+            quotaMeta: buildPrimaryQuotaMeta(!isFallback),
+            usageTokens
           };
         } catch (error) {
           if (tierConfig?.youtubeVideo?.fileUri) {
@@ -796,6 +921,16 @@ async function runOpenRouterChat(env, messages, systemInstruction, tierConfig, f
 
   let lastStatus = 503;
   for (let i = 0; i < keys.length; i += 1) {
+    if (options?.budgetContext && i > 0 && getRemainingBudgetMs(options.budgetContext) <= 0) {
+      break;
+    }
+    const remainingBudget = options?.budgetContext
+      ? getRemainingBudgetMs(options.budgetContext)
+      : timeoutMs;
+    if (options?.budgetContext && remainingBudget <= 0) {
+      break;
+    }
+    const effectiveTimeoutMs = Math.max(1, Math.min(timeoutMs, remainingBudget));
     const apiKey = keys[i];
     try {
       const res = await withTimeoutAndAbort((signal) => fetchFn(OPENROUTER_CHAT_COMPLETIONS_URL, {
@@ -807,10 +942,12 @@ async function runOpenRouterChat(env, messages, systemInstruction, tierConfig, f
         body: JSON.stringify({
           model: targetModel,
           messages: openRouterMessages,
-          max_tokens: tierConfig?.deepThinking ? 1600 : 900
+          max_tokens: typeof tierConfig?.maxOutputTokens === 'number' && tierConfig.maxOutputTokens > 0
+            ? tierConfig.maxOutputTokens
+            : (tierConfig?.deepThinking ? CHAT_CAPS.maxOutputTokens.deep : CHAT_CAPS.maxOutputTokens.chat)
         }),
         ...(signal ? { signal } : {})
-      }), timeoutMs);
+      }), effectiveTimeoutMs);
 
       if (!res?.ok) {
         lastStatus = res?.status || 503;
@@ -826,6 +963,9 @@ async function runOpenRouterChat(env, messages, systemInstruction, tierConfig, f
         continue;
       }
       rememberSuccessfulOpenRouterKey(apiKey);
+      const usageTokens = typeof data?.usage?.total_tokens === 'number'
+        ? data.usage.total_tokens
+        : null;
       return {
         reply,
         sources: [],
@@ -839,7 +979,8 @@ async function runOpenRouterChat(env, messages, systemInstruction, tierConfig, f
           attemptedKeyCount: i + 1,
           reachedModel: true,
           succeeded: true
-        }
+        },
+        usageTokens
       };
     } catch (error) {
       const errStatus = getErrorStatus(error) || (error?.isTimeout ? 504 : 503);
@@ -882,11 +1023,47 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
     return json({ error: 'تعذر قراءة الطلب؛ يجب أن يكون JSON صالحاً.' }, 400);
   }
 
+  const startedAt = Date.now();
+  const totalBudgetMs = resolveTotalBudgetMs(env, options?.totalBudgetMs);
+  const budgetContext = { startedAt, totalBudgetMs };
+  const clientIp = resolveClientIp(request);
+  const requestLangCode = normalizeChatLangCode(body?.langCode);
+  const effectiveDeepThinking = Boolean(body?.deepThinking || body?.feature === 'deep');
+  const feature = resolveChatFeature({ ...body, deepThinking: effectiveDeepThinking });
+
+  // 1) Bot protection (Turnstile when REQUIRE_TURNSTILE is enabled)
+  if (isTurnstileRequired(env, options)) {
+    const human = await verifyTurnstile(env, body?.turnstileToken, clientIp, fetchFn);
+    if (!human) {
+      return json({
+        ok: false,
+        errorCode: 'BOT_CHECK_FAILED',
+        error: buildBotCheckErrorMessage(requestLangCode || 'ar')
+      }, 403);
+    }
+  }
+
+  // 2) Validate and trim input
   const validation = validateMessages(body?.messages);
   if (validation.error) return json({ error: validation.error }, 400);
 
   const attachmentValidation = validateAttachments(body?.attachments);
   if (attachmentValidation.error) return json({ error: attachmentValidation.error }, 400);
+
+  // 3) Per-IP Rate limit (hour + day)
+  const rateLimitCheck = await enforceIpRateLimit(request, env, feature, {
+    ip: clientIp,
+    ...(typeof options?.nowMs === 'number' ? { nowMs: options.nowMs } : {})
+  });
+  if (!rateLimitCheck.ok) {
+    return json({
+      ok: false,
+      errorCode: 'RATE_LIMITED',
+      window: rateLimitCheck.window,
+      retryAfter: rateLimitCheck.retryAfter,
+      error: buildRateLimitErrorMessage(rateLimitCheck.window, rateLimitCheck.retryAfter, requestLangCode || 'ar')
+    }, 429, { 'Retry-After': String(rateLimitCheck.retryAfter) });
+  }
 
   const rawClientInstruction = typeof body?.systemInstruction === 'string' ? body.systemInstruction : '';
   const hasExplicitYouTubeUrl = typeof body?.youtubeVideoUrl === 'string' && body.youtubeVideoUrl.trim().length > 0;
@@ -917,7 +1094,7 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
   const hasMapsContext = Boolean(body?.hasMapsContext)
     || /\[بيانات خرائط Google|\[Live Google Maps context/.test(rawClientInstruction);
   const searchPlan = analyzeMultiPlatformSearchIntent(validation.messages, {
-    deepThinking: Boolean(body?.deepThinking),
+    deepThinking: effectiveDeepThinking,
     hasMapsContext,
     isCurrentLocationOnly: body?.mapsIntentType === 'current_location',
     hasAttachments: attachmentValidation.attachments.length > 0
@@ -938,7 +1115,9 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
     smartCodeEnabled,
     bugFixerEnabled,
     youtubeDirective,
-    websiteBuilderDirective
+    websiteBuilderDirective,
+    requestLangCode,
+    Array.isArray(body?.connectedPlatforms) ? body.connectedPlatforms : []
   );
 
   const defaultModeOrModel = env?.GEMINI_MODE || env?.GEMINI_MODEL;
@@ -952,14 +1131,21 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
     || body?.model === GEMINI_FALLBACK_LITE_MODEL_ID
     || clientHydrogenLimitReached
   );
+  const requestedTierOrModel = body?.selectedModel
+    || (body?.feature === 'deep' ? 'plus-max' : defaultModeOrModel);
   const baseTierConfig = resolveTierConfig(
-    body?.selectedModel || defaultModeOrModel,
-    Boolean(body?.deepThinking),
+    requestedTierOrModel,
+    effectiveDeepThinking,
     { useFallbackOnly }
   );
+  const maxOutputTokens = websiteBuilderEnabled
+    ? WEBSITE_BUILDER_MAX_OUTPUT_TOKENS
+    : (CHAT_CAPS.maxOutputTokens[feature] || CHAT_CAPS.maxOutputTokens.chat);
   const disableToolsForSpecialMode = Boolean(resolvedYouTubeUrl || websiteBuilderEnabled);
   const tierConfig = {
     ...baseTierConfig,
+    maxOutputTokens,
+    budgetContext,
     ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     enableGoogleSearch: disableToolsForSpecialMode ? false : searchPlan.useGoogleSearch,
     enableUrlContext: disableToolsForSpecialMode ? false : searchPlan.useUrlContext,
@@ -1005,10 +1191,11 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
   );
 
   try {
+    const runOptions = { ...options, budgetContext };
     let tierResult;
     if (shouldTryOpenRouterFirst) {
       try {
-        tierResult = await runOpenRouterChat(env, validation.messages, systemInstruction, tierConfig, fetchFn, options);
+        tierResult = await runOpenRouterChat(env, validation.messages, systemInstruction, tierConfig, fetchFn, runOptions);
       } catch (openRouterErr) {
         if (geminiKeys.length === 0 && typeof generateFn !== 'function') {
           throw openRouterErr;
@@ -1033,13 +1220,14 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
           generateFn
         );
       } catch (geminiErr) {
-        if (canUseOpenRouter) {
-          tierResult = await runOpenRouterChat(env, validation.messages, systemInstruction, tierConfig, fetchFn, options);
+        if (canUseOpenRouter && getRemainingBudgetMs(budgetContext) > 1200) {
+          tierResult = await runOpenRouterChat(env, validation.messages, systemInstruction, tierConfig, fetchFn, runOptions);
         } else if (
           !geminiErr?.userKeyInvalid
           && !geminiErr?.isVideoContentError
           && !geminiErr?.strictKeyAuthInvalid
           && !isQuotaExhaustedError(geminiErr)
+          && getRemainingBudgetMs(budgetContext) > 1200
           && (geminiKeys.length > 0 || typeof generateFn === 'function')
           && tierConfig.model !== EMERGENCY_GEMINI_FALLBACK_MODEL_ID
           && !tierConfig.fallbackModels?.includes(EMERGENCY_GEMINI_FALLBACK_MODEL_ID)
@@ -1064,8 +1252,11 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
       usedModel,
       usedFallback,
       primaryCapacityExhausted,
-      quotaMeta
+      quotaMeta,
+      usageTokens
     } = tierResult;
+
+    logChatUsage({ ip: clientIp, feature, tokens: usageTokens ?? null });
 
     let finalReply = reply;
     let websiteProject = null;
@@ -1082,9 +1273,15 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
       finalReply = parsedSite.project.summary;
     }
 
-    // Self-review before sending (requested by the client for complex questions).
+    // Self-review before sending (skip if global edge latency budget is already tight).
     let reviewInfo = null;
-    if (body?.selfReview && !websiteBuilderEnabled && !resolvedYouTubeUrl && typeof finalReply === 'string') {
+    if (
+      body?.selfReview
+      && !websiteBuilderEnabled
+      && !resolvedYouTubeUrl
+      && typeof finalReply === 'string'
+      && (Date.now() - startedAt) < Math.max(4000, totalBudgetMs * 0.55)
+    ) {
       const lastQuestion = validation.messages[validation.messages.length - 1]?.content || '';
       const review = await selfReviewAnswer(env, {
         question: lastQuestion,
@@ -1094,7 +1291,7 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
       reviewInfo = { reviewed: !review.skipped, revised: review.revised };
     }
 
-    finalReply = sanitizeResponse(finalReply);
+    finalReply = sanitizeResponse(finalReply, requestLangCode || 'ar');
 
     const actualUsedTier = usedModel === GEMINI_HYDROGEN_MODEL_ID ? SUPER_MODEL_TIER : FAST_MODEL_TIER;
     const effectiveFallback = Boolean(usedFallback || clientHydrogenLimitReached);
@@ -1161,10 +1358,16 @@ export async function handleChat(request, rawEnv, generateFn = null, fetchFn = f
       reachedModel: false,
       succeeded: false
     };
-    const friendly429 = 'اكتملت السعة اليومية الكلية للتطبيق مؤقتاً، وسيتم تجديد السعة تلقائياً خلال 24 ساعة.';
+    const isNonArabic = Boolean(requestLangCode && requestLangCode !== 'ar');
+    const friendly429 = isNonArabic
+      ? 'Daily app capacity has been reached temporarily. Capacity resets automatically within 24 hours.'
+      : 'اكتملت السعة اليومية الكلية للتطبيق مؤقتاً، وسيتم تجديد السعة تلقائياً خلال 24 ساعة.';
+    const friendlyBusy = isNonArabic
+      ? 'Experiencing brief high demand. Please send your message again.'
+      : SELF_HEALING_BUSY_ERROR_MESSAGE;
     return json({
       ok: false,
-      error: isGlobalQuota ? friendly429 : SELF_HEALING_BUSY_ERROR_MESSAGE,
+      error: isGlobalQuota ? friendly429 : friendlyBusy,
       ...(isGlobalQuota ? { errorCode: 'GLOBAL_QUOTA_EXHAUSTED' } : {}),
       ...(error?.allKeysAuthInvalid ? { errorCode: 'WORKER_KEYS_INVALID' } : {}),
       triedKeys,
@@ -1181,10 +1384,14 @@ export async function onRequestPost({
   env = (typeof process !== 'undefined' && process.env ? process.env : {}),
   generateFn = null,
   fetchFn = fetch,
-  timeoutMs = undefined
+  timeoutMs = undefined,
+  totalBudgetMs = undefined
 }) {
   try {
-    return await handleChat(request, env, generateFn, fetchFn, timeoutMs !== undefined ? { timeoutMs } : {});
+    const opts = {};
+    if (timeoutMs !== undefined) opts.timeoutMs = timeoutMs;
+    if (totalBudgetMs !== undefined) opts.totalBudgetMs = totalBudgetMs;
+    return await handleChat(request, env, generateFn, fetchFn, opts);
   } catch {
     return json({ ok: false, error: SELF_HEALING_BUSY_ERROR_MESSAGE }, 503);
   }

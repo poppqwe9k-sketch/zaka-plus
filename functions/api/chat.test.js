@@ -1478,5 +1478,197 @@ test('never exposes Error 500 or API Key Invalid when every provider key and fal
   assert.equal(/500|API Key Invalid|Internal Server Error|Error/i.test(body.error), false);
 });
 
+test('sanitizeResponse supports localized Plus Model identity replies for global languages without vendor leaks', () => {
+  const enReply = sanitizeResponse('I am Gemini by Google.', 'en');
+  assert.match(enReply, /Plus Model/);
+  assert.equal(/Google|Gemini/i.test(enReply), false);
+
+  const swReply = sanitizeResponse('Mimi ni ChatGPT kutoka OpenAI.', 'sw');
+  assert.match(swReply, /Plus Model/);
+  assert.equal(/ChatGPT|OpenAI/i.test(swReply), false);
+
+  const hiReply = sanitizeResponse('मैं DeepSeek हूँ।', 'hi');
+  assert.match(hiReply, /प्लस/);
+});
+
+test('POST /api/chat injects low-resource multilingual guidance when langCode is provided while keeping OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION first', async () => {
+  for (const lang of ['hi', 'sw', 'tr']) {
+    let capturedInstruction = '';
+    const req = new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: 'Habari' }],
+        langCode: lang
+      })
+    });
+    const res = await onRequestPost({
+      request: req,
+      env: { GEMINI_KEY_1: 'k1' },
+      generateFn: async ({ config }) => {
+        capturedInstruction = config.systemInstruction;
+        return { text: 'Habari njema!' };
+      }
+    });
+    assert.equal(res.status, 200);
+    assert.equal(capturedInstruction.startsWith(OFFICIAL_PLUS_AI_SYSTEM_INSTRUCTION), true);
+    assert.match(capturedInstruction, new RegExp(`Active UI Language: "${lang}"`));
+    assert.match(capturedInstruction, /lower-resource languages/i);
+  }
+});
+
+test('stops rotating keys when total wall-clock edge budget is exhausted on distant slow requests', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  let attemptCount = 0;
+  const req = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: 'Slow edge test' }],
+      langCode: 'en'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {
+      GEMINI_KEY_1: 'slow-1',
+      GEMINI_KEY_2: 'slow-2',
+      GEMINI_KEY_3: 'slow-3',
+      GEMINI_KEY_4: 'slow-4'
+    },
+    timeoutMs: 20,
+    totalBudgetMs: 30,
+    generateFn: async () => {
+      attemptCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return { text: 'late' };
+    }
+  });
+
+  assert.equal(res.status, 503);
+  assert.equal(attemptCount < 4, true);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+});
+
+test('POST /api/chat supports { text } + feature caps (4000 input chars, 1000/2500 maxOutputTokens) and RATE_KV / Turnstile guards', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  // 1) Chat feature cap (1000 output tokens) + 4000 char input slice + role:model/text support
+  let capturedChatCall = null;
+  const longText = 'A'.repeat(4500);
+  const chatReq = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      feature: 'chat',
+      messages: [
+        { role: 'user', text: longText },
+        { role: 'model', text: 'Previous reply' },
+        { role: 'user', text: 'Follow up' }
+      ]
+    })
+  });
+  const chatRes = await onRequestPost({
+    request: chatReq,
+    env: { GEMINI_API_KEY: 'test-key' },
+    generateFn: async ({ model, contents, config }) => {
+      capturedChatCall = { model, contents, config };
+      return { text: 'OK chat', usageMetadata: { totalTokenCount: 42 } };
+    }
+  });
+  assert.equal(chatRes.status, 200);
+  assert.equal(capturedChatCall.contents[0].parts[0].text.length, 4000);
+  assert.equal(capturedChatCall.config.maxOutputTokens, 1000);
+
+  // 2) Deep feature cap (2500 output tokens) + heavy tier
+  let capturedDeepCall = null;
+  const deepReq = new Request('http://localhost:3000/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      feature: 'deep',
+      messages: [{ role: 'user', text: 'Deep question' }]
+    })
+  });
+  const deepRes = await onRequestPost({
+    request: deepReq,
+    env: { GEMINI_API_KEY: 'test-key' },
+    generateFn: async ({ model, config }) => {
+      capturedDeepCall = { model, config };
+      return { text: 'OK deep' };
+    }
+  });
+  assert.equal(deepRes.status, 200);
+  assert.equal(capturedDeepCall.model, 'gemini-4-hydrogen');
+  assert.equal(capturedDeepCall.config.maxOutputTokens, 2500);
+
+  // 3) RATE_KV hourly limit returns 429 + Retry-After + RATE_LIMITED
+  const kvStore = new Map();
+  const mockKv = {
+    async get(k) { return kvStore.has(k) ? kvStore.get(k) : null; },
+    async put(k, v) { kvStore.set(k, v); }
+  };
+  for (let i = 0; i < 5; i += 1) {
+    const r = await onRequestPost({
+      request: new Request('http://localhost:3000/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.77' },
+        body: JSON.stringify({ feature: 'deep', messages: [{ role: 'user', text: `Deep ${i}` }] })
+      }),
+      env: { GEMINI_API_KEY: 'test-key', RATE_KV: mockKv },
+      generateFn: async () => ({ text: 'OK' })
+    });
+    assert.equal(r.status, 200);
+  }
+  const limitedRes = await onRequestPost({
+    request: new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.77' },
+      body: JSON.stringify({ feature: 'deep', langCode: 'en', messages: [{ role: 'user', text: 'Over limit' }] })
+    }),
+    env: { GEMINI_API_KEY: 'test-key', RATE_KV: mockKv },
+    generateFn: async () => ({ text: 'Should not reach model' })
+  });
+  assert.equal(limitedRes.status, 429);
+  assert.ok(Number(limitedRes.headers.get('Retry-After')) >= 1);
+  const limitedBody = await limitedRes.json();
+  assert.equal(limitedBody.errorCode, 'RATE_LIMITED');
+  assert.equal(limitedBody.window, 'hour');
+
+  // 4) REQUIRE_TURNSTILE blocks bad token with 403 and allows verified token with 200
+  const blockedBotRes = await onRequestPost({
+    request: new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', text: 'Hi' }], turnstileToken: 'bad' })
+    }),
+    env: { GEMINI_API_KEY: 'test-key', REQUIRE_TURNSTILE: 'true', TURNSTILE_SECRET: 'ts-secret' },
+    fetchFn: async () => new Response(JSON.stringify({ success: false }), { status: 200 }),
+    generateFn: async () => ({ text: 'Should not run' })
+  });
+  assert.equal(blockedBotRes.status, 403);
+  assert.equal((await blockedBotRes.json()).errorCode, 'BOT_CHECK_FAILED');
+
+  const validBotRes = await onRequestPost({
+    request: new Request('http://localhost:3000/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', text: 'Hi' }], turnstileToken: 'good-token' })
+    }),
+    env: { GEMINI_API_KEY: 'test-key', REQUIRE_TURNSTILE: 'true', TURNSTILE_SECRET: 'ts-secret' },
+    fetchFn: async () => new Response(JSON.stringify({ success: true }), { status: 200 }),
+    generateFn: async () => ({ text: 'Verified OK' })
+  });
+  assert.equal(validBotRes.status, 200);
+  assert.equal((await validBotRes.json()).reply, 'Verified OK');
+});
+
+
+
 
 

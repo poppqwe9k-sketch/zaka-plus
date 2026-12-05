@@ -4,10 +4,11 @@ import './chat-features.css';
 import './settings.css';
 import './image-generation.css';
 import './speech-dictation.css';
-import './credits-admob.css';
+import './credits.css';
 import './auth-admin.css';
 import './voice-call.css';
 import './maps.css';
+import './phone-control.css';
 import { getRedirectResult, onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
 import { APIProvider, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { auth } from './firebase.js';
@@ -48,9 +49,14 @@ import MessageAudioPlayer from './components/MessageAudioPlayer.jsx';
 import WebsiteBuilderCard from './components/WebsiteBuilderCard.jsx';
 import AgentTimelineCard from './components/AgentTimelineCard.jsx';
 import VideoGenerationCard from './components/VideoGenerationCard.jsx';
+import PhoneControlCard from './components/PhoneControlCard.jsx';
 import VoiceCallModal from './components/VoiceCallModal.jsx';
 import VoiceWaveCanvas from './components/VoiceWaveCanvas.jsx';
 import ConnectorsSettingsView from './components/ConnectorsSettingsView.jsx';
+import {
+  applyPhoneControlTaskTransition,
+  isPhoneControlCommandIntent
+} from './shared/phoneControl.js';
 import PwaInstall from './PwaInstall.jsx';
 import { ConnectorEntryVectorIcon } from './components/ConnectorBrandLogo.jsx';
 import {
@@ -59,6 +65,11 @@ import {
   saveConnectedConnectorIds,
   toggleConnectorId
 } from './shared/connectorsCatalog.js';
+import {
+  formatConnectedPlatformsSummary,
+  loadSavedPlatformAccounts,
+  saveSavedPlatformAccounts
+} from './shared/liveConnectors.js';
 import { initWorkspaceAuth } from './services/workspaceAuth.js';
 import {
   LANGUAGES,
@@ -78,6 +89,17 @@ import {
   saveOfflineState,
   writeAppSettings
 } from './utils/chatStorage.js';
+import {
+  TTS_PRESET_VOICES,
+  TTS_SECOND_VOICE_STORAGE_KEY,
+  TTS_VOICE_CHANGE_EVENT,
+  TTS_VOICE_STORAGE_KEY,
+  loadSavedSecondTtsVoice,
+  loadSavedTtsVoice,
+  pickDistinctSecondVoice,
+  saveSecondTtsVoice,
+  saveTtsVoice
+} from './utils/audioWav.js';
 import { buildChatHistoryPayload } from './utils/chatHistory.js';
 import {
   IMAGE_SIZE_OPTIONS,
@@ -91,8 +113,15 @@ import {
   getSpeechRecognitionConstructor,
   mapSpeechErrorToKey,
   mergeDictatedText,
-  resolveSpeechLocale
+  resolveSpeechLocale,
+  detectSpokenTextLanguage
 } from './utils/speechDictation.js';
+import {
+  buildLocalePath,
+  getSeoMetaForLanguage,
+  parseLocaleFromPathname
+} from './shared/seoLocales.js';
+import { formatLocalizedNumber } from './utils/localeFormat.js';
 import {
   computeToolsRailScrollStep,
   measureToolsRailOverflow,
@@ -189,10 +218,30 @@ const MAX_ATTACHMENT_BYTES = 7 * 1024 * 1024;
 const MAX_ATTACHMENTS = 4;
 
 function isQuotaExhaustedResponse(status, data, messageText = '') {
+  if (data?.errorCode === 'RATE_LIMITED' || data?.error === 'rate_limited') return false;
+  if (data?.errorCode === 'BOT_CHECK_FAILED' || data?.error === 'bot_check_failed') return false;
   if (status === 429) return true;
   if (data?.errorCode === 'GLOBAL_QUOTA_EXHAUSTED') return true;
   const combined = `${data?.error || ''} ${data?.message || ''} ${messageText || ''}`;
   return /429|resource_exhausted|resource has been exhausted|quota exceeded|too many requests|limit:\s*20|global_quota_exhausted/i.test(combined);
+}
+
+function formatApiGuardError(status, data, retryAfterHeader, t, langCode) {
+  if (data?.errorCode === 'BOT_CHECK_FAILED' || data?.error === 'bot_check_failed') {
+    return t.botCheckFailedError || data?.error || t.genericError;
+  }
+  if (data?.errorCode === 'RATE_LIMITED' || data?.error === 'rate_limited') {
+    const rawSeconds = Number(data?.retryAfter || retryAfterHeader || 60);
+    const safeSeconds = Math.max(1, Math.ceil(Number.isFinite(rawSeconds) ? rawSeconds : 60));
+    if (safeSeconds >= 120) {
+      const mins = Math.ceil(safeSeconds / 60);
+      const tmpl = t.rateLimitedWaitMinutes || 'Too many requests. Please try again in {count} minutes.';
+      return tmpl.replace('{count}', formatLocalizedNumber(mins, langCode));
+    }
+    const tmpl = t.rateLimitedWaitSeconds || 'Too many requests. Please try again in {count} seconds.';
+    return tmpl.replace('{count}', formatLocalizedNumber(safeSeconds, langCode));
+  }
+  return '';
 }
 
 function createId(prefix = 'id') {
@@ -308,7 +357,7 @@ function PlusAiEmblemIcon({ className = '' }) {
       className={className}
       viewBox="0 0 512 512"
       role="img"
-      aria-label="ذكاء بلس | Plus AI"
+      aria-label="Plus AI"
     >
       <g fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round">
         <path
@@ -453,6 +502,15 @@ function VideoModeIcon() {
   );
 }
 
+function PhoneControlIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="7" y="2.5" width="10" height="19" rx="2" />
+      <path d="M10.5 18.5h3" />
+    </svg>
+  );
+}
+
 function ExternalLinkIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -507,7 +565,16 @@ export default function App() {
   const [settingsView, setSettingsView] = useState('main');
   const [connectorQuery, setConnectorQuery] = useState('');
   const [connectedConnectorIds, setConnectedConnectorIds] = useState(() => loadConnectedConnectorIds());
-  const [liveConnectorsState, setLiveConnectorsState] = useState({});
+  const [liveConnectorsState, setLiveConnectorsState] = useState(() => ({
+    accounts: loadSavedPlatformAccounts()
+  }));
+  const handleUpdateLiveConnectorsState = useCallback((updater) => {
+    setLiveConnectorsState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      saveSavedPlatformAccounts(next?.accounts || {});
+      return next || { accounts: {} };
+    });
+  }, []);
   const [imageMode, setImageMode] = useState(false);
   const [imageStyle, setImageStyle] = useState('auto');
   const [imageAspectRatio, setImageAspectRatio] = useState('1:1');
@@ -562,6 +629,7 @@ export default function App() {
   const shareTimerRef = useRef(null);
   const voiceCallRef = useRef(null);
   const callLogoRef = useRef(null);
+  const micWarmupPromiseRef = useRef(null);
   const welcomeEmblemRef = useRef(null);
 
   const imageInputRef = useRef(null);
@@ -591,6 +659,8 @@ export default function App() {
   activeChatIdRef.current = activeChatId;
   const agentAbortRef = useRef(null);
   const videoPollRef = useRef(null);
+  const phoneControlAbortRef = useRef(null);
+  const phoneSimTimersRef = useRef(new Map());
 
   const isSpeechSupported = Boolean(
     getSpeechRecognitionConstructor(typeof window !== 'undefined' ? window : null)
@@ -625,31 +695,6 @@ export default function App() {
     [currentUser?.uid]
   );
   activeScopeRef.current = activeScopeKey;
-
-  // ===== Zaka agent phase 1 =====
-  const ZAKA_TEXT = langMeta.code === 'ar' ? {
-    sectionTitle: 'وكيل زكا',
-    autoRoute: 'التوجيه الذكي',
-    autoRouteDesc: 'الأسئلة البسيطة تروح للنموذج السريع، والمعقدة للنموذج القوي (يوفر الرصيد).',
-    selfReview: 'المراجعة الذاتية',
-    selfReviewDesc: 'يراجع إجابات الوكيل والأسئلة المعقدة ويصحح الأخطاء قبل الإرسال (أبطأ قليلاً).',
-    retryButton: 'إعادة المحاولة',
-    regenerateImage: 'إعادة توليد',
-    generateImageBtn: 'توليد الصورة',
-    imageStyleLabel: 'النمط',
-    imageRatioLabel: 'المقاس'
-  } : {
-    sectionTitle: 'Zaka agent',
-    autoRoute: 'Smart routing',
-    autoRouteDesc: 'Simple questions go to the fast model, complex ones to the strong model (saves credits).',
-    selfReview: 'Self-review',
-    selfReviewDesc: 'Reviews agent and complex answers and fixes mistakes before sending (slightly slower).',
-    retryButton: 'Retry',
-    regenerateImage: 'Regenerate',
-    generateImageBtn: 'Generate image',
-    imageStyleLabel: 'Style',
-    imageRatioLabel: 'Size'
-  };
 
   const readBoolPref = (key, fallback) => {
     try {
@@ -761,7 +806,8 @@ export default function App() {
       bugFixer: settings.bugFixer,
       websiteBuilder: settings.websiteBuilder,
       agentMode: settings.agentMode,
-      videoMode
+      videoMode,
+      phoneControl: settings.phoneControl
     }, toolKey);
 
     setImageMode(nextState.imageMode);
@@ -772,7 +818,8 @@ export default function App() {
       smartCode: nextState.smartCode,
       bugFixer: nextState.bugFixer,
       websiteBuilder: nextState.websiteBuilder,
-      agentMode: nextState.agentMode
+      agentMode: nextState.agentMode,
+      phoneControl: nextState.phoneControl
     }));
 
     if (buttonEl && typeof buttonEl.scrollIntoView === 'function') {
@@ -854,6 +901,21 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = langMeta.code;
     document.documentElement.dir = langMeta.dir;
+    const origin = typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : undefined;
+    const seoMeta = getSeoMetaForLanguage(langMeta.code, '/', origin, true);
+    document.title = seoMeta.title;
+    const descEl = document.querySelector('meta[name="description"]');
+    if (descEl) descEl.setAttribute('content', seoMeta.description);
+    const ogTitleEl = document.querySelector('meta[property="og:title"]');
+    if (ogTitleEl) ogTitleEl.setAttribute('content', seoMeta.title);
+    const ogDescEl = document.querySelector('meta[property="og:description"]');
+    if (ogDescEl) ogDescEl.setAttribute('content', seoMeta.description);
+    const twTitleEl = document.querySelector('meta[name="twitter:title"]');
+    if (twTitleEl) twTitleEl.setAttribute('content', seoMeta.title);
+    const twDescEl = document.querySelector('meta[name="twitter:description"]');
+    if (twDescEl) twDescEl.setAttribute('content', seoMeta.description);
   }, [langMeta.code, langMeta.dir]);
 
   useEffect(() => {
@@ -868,6 +930,45 @@ export default function App() {
   useEffect(() => {
     writeAppSettings(settings);
   }, [settings]);
+
+  useEffect(() => {
+    function handleVoiceChangeEvent(event) {
+      const nextPrimary = event?.detail?.voiceName;
+      const nextSecondary = event?.detail?.secondVoiceName;
+      if (!nextPrimary) return;
+      setSettings((prev) => {
+        const nextNormalized = normalizeSettings({
+          ...prev,
+          ttsVoice: nextPrimary,
+          ...(nextSecondary ? { ttsSecondVoice: nextSecondary } : {})
+        });
+        if (
+          nextNormalized.ttsVoice === prev.ttsVoice
+          && nextNormalized.ttsSecondVoice === prev.ttsSecondVoice
+        ) {
+          return prev;
+        }
+        return nextNormalized;
+      });
+    }
+    function handleVoiceStorageEvent(event) {
+      if (event?.key === TTS_VOICE_STORAGE_KEY || event?.key === TTS_SECOND_VOICE_STORAGE_KEY) {
+        const savedVoice = loadSavedTtsVoice();
+        const savedSecond = loadSavedSecondTtsVoice(savedVoice);
+        setSettings((prev) => normalizeSettings({
+          ...prev,
+          ttsVoice: savedVoice,
+          ttsSecondVoice: savedSecond
+        }));
+      }
+    }
+    window.addEventListener(TTS_VOICE_CHANGE_EVENT, handleVoiceChangeEvent);
+    window.addEventListener('storage', handleVoiceStorageEvent);
+    return () => {
+      window.removeEventListener(TTS_VOICE_CHANGE_EVENT, handleVoiceChangeEvent);
+      window.removeEventListener('storage', handleVoiceStorageEvent);
+    };
+  }, []);
 
   useEffect(() => {
     if (!shouldPersistChatsForScope(activeScopeKey, loadedScopeKey)) return;
@@ -1041,27 +1142,29 @@ export default function App() {
       if (cancelled || activeScopeRef.current !== nextScopeKey) return;
       if (syncedProfile) {
         setUserProfile(syncedProfile);
-        const nowMs = Date.now();
-        const todayKey = getLocalCalendarDateString(new Date(nowMs));
-        const userDailyLimit = clampDailyLimit(syncedProfile.dailyLimit);
-        const pq = getProfileHydrogenQuotaState(syncedProfile, todayKey, userDailyLimit);
-        const synced = {
-          ...normalizeCreditsState(
-            {
-              remaining: pq.remaining,
-              cycleStartedAt: Number(syncedProfile.cycleStartedAt) || nowMs,
-              lastResetDate: todayKey,
-              totalUsed: Number(syncedProfile.totalUsed) || 0
-            },
-            todayKey,
-            nowMs,
-            userDailyLimit
-          ),
-          remaining: pq.remaining,
-          dailyLimit: pq.limit
-        };
-        setCredits(synced);
-        saveCreditsState(synced, cachedKey);
+        if (!syncedProfile.offlineFallback) {
+          const nowMs = Date.now();
+          const todayKey = getLocalCalendarDateString(new Date(nowMs));
+          const userDailyLimit = clampDailyLimit(syncedProfile.dailyLimit);
+          const pq = getProfileHydrogenQuotaState(syncedProfile, todayKey, userDailyLimit);
+          const synced = {
+            ...normalizeCreditsState(
+              {
+                remaining: pq.remaining,
+                cycleStartedAt: Number(syncedProfile.cycleStartedAt) || nowMs,
+                lastResetDate: todayKey,
+                totalUsed: Number(syncedProfile.totalUsed) || 0
+              },
+              todayKey,
+              nowMs,
+              userDailyLimit
+            ),
+            remaining: pq.remaining,
+            dailyLimit: pq.limit
+          };
+          setCredits(synced);
+          saveCreditsState(synced, cachedKey);
+        }
       }
 
       unsubProfile = subscribeUserProfile(
@@ -1153,15 +1256,13 @@ export default function App() {
         const filteredRemote = remoteChats.filter(
           (chat) => !deletedChatIdsRef.current.has(chat.id)
         );
-        setChats((prev) => {
-          const merged = mergeStoredChats(filteredRemote, prev);
-          setActiveChatId((currentActive) => (
-            currentActive && merged.some((c) => c.id === currentActive)
-              ? currentActive
-              : (merged[0]?.id || null)
-          ));
-          return merged;
-        });
+        const merged = mergeStoredChats(filteredRemote, chatsRef.current);
+        setChats(merged);
+        setActiveChatId((currentActive) => (
+          currentActive && merged.some((c) => c.id === currentActive)
+            ? currentActive
+            : (merged[0]?.id || null)
+        ));
       },
       (chatsErr) => {
         console.error('User chats subscription error:', chatsErr);
@@ -1550,7 +1651,35 @@ export default function App() {
   }
 
   function updateSetting(key, value) {
-    setSettings((prev) => normalizeSettings({ ...prev, [key]: value }));
+    setSettings((prev) => {
+      const patch = { [key]: value };
+      if (key === 'ttsVoice') {
+        const savedPrimary = saveTtsVoice(value);
+        patch.ttsVoice = savedPrimary;
+        if (prev.ttsSecondVoice === savedPrimary) {
+          patch.ttsSecondVoice = saveSecondTtsVoice(pickDistinctSecondVoice(savedPrimary));
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(TTS_VOICE_CHANGE_EVENT, {
+            detail: {
+              voiceName: savedPrimary,
+              secondVoiceName: patch.ttsSecondVoice || prev.ttsSecondVoice,
+              sourceId: 'settings-modal'
+            }
+          }));
+        }
+      }
+      return normalizeSettings({ ...prev, ...patch });
+    });
+    if (key === 'lang' && typeof window !== 'undefined' && window.history?.replaceState) {
+      const parsed = parseLocaleFromPathname(window.location.pathname || '/');
+      if (parsed.basePath === '/') {
+        const nextUrl = `${buildLocalePath(value, '/')}${window.location.search || ''}${window.location.hash || ''}`;
+        if (nextUrl !== `${window.location.pathname}${window.location.search || ''}${window.location.hash || ''}`) {
+          window.history.replaceState(null, '', nextUrl);
+        }
+      }
+    }
   }
 
   function updateMessageInChat(chatId, messageId, updater, { syncCloud = false } = {}) {
@@ -1610,6 +1739,14 @@ export default function App() {
         videoPollRef.current.abortController?.abort();
         videoPollRef.current = null;
       }
+      if (phoneControlAbortRef.current) {
+        phoneControlAbortRef.current.controller.abort();
+        phoneControlAbortRef.current = null;
+      }
+      for (const timerId of phoneSimTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      phoneSimTimersRef.current.clear();
       stopVoiceDictation(true);
       setLoadedScopeKey(null);
       setChats([]);
@@ -1634,6 +1771,14 @@ export default function App() {
     return () => {
       if (shareTimerRef.current) {
         window.clearTimeout(shareTimerRef.current);
+      }
+      for (const timerId of phoneSimTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      phoneSimTimersRef.current.clear();
+      if (phoneControlAbortRef.current) {
+        phoneControlAbortRef.current.controller.abort();
+        phoneControlAbortRef.current = null;
       }
     };
   }, []);
@@ -1679,13 +1824,11 @@ export default function App() {
     }
     deletedChatIdsRef.current.add(chatId);
     knownRemoteChatIdsRef.current.delete(chatId);
-    setChats((prev) => {
-      const next = prev.filter((c) => c.id !== chatId);
-      if (activeChatId === chatId) {
-        setActiveChatId(next[0]?.id || null);
-      }
-      return next;
-    });
+    const remainingChats = chatsRef.current.filter((c) => c.id !== chatId);
+    setChats(remainingChats);
+    if (activeChatIdRef.current === chatId) {
+      setActiveChatId(remainingChats[0]?.id || null);
+    }
     if (currentUser?.uid) {
       deleteUserChatInFirestore(currentUser.uid, chatId).catch((err) => {
         console.error('Failed deleting chat from Firestore:', err);
@@ -1709,6 +1852,15 @@ export default function App() {
       videoPollRef.current = null;
       setIsSending(false);
     }
+    if (phoneControlAbortRef.current) {
+      phoneControlAbortRef.current.controller.abort();
+      phoneControlAbortRef.current = null;
+      setIsSending(false);
+    }
+    for (const timerId of phoneSimTimersRef.current.values()) {
+      window.clearTimeout(timerId);
+    }
+    phoneSimTimersRef.current.clear();
     const existingIds = chatsRef.current.map((c) => c.id);
     for (const id of existingIds) {
       deletedChatIdsRef.current.add(id);
@@ -1793,7 +1945,12 @@ export default function App() {
 
   async function handleRegenerateImage(chatId, msg) {
     if (!chatId || !msg?.prompt || isSending) return;
+    if (!currentUser?.uid) {
+      openAuthDialog('login', t.authRequiredToSend);
+      return;
+    }
     const nextSeed = Math.floor(Math.random() * 100000);
+    setIsSending(true);
     updateMessageInChat(chatId, msg.id, (m) => ({
       ...m,
       imageLoading: true,
@@ -1834,6 +1991,8 @@ export default function App() {
         }),
         { syncCloud: true }
       );
+    } finally {
+      setIsSending(false);
     }
   }
 
@@ -1870,6 +2029,7 @@ export default function App() {
     extraSystemInstruction = '',
     youtubeVideoUrl = '',
     youtubeSummaryMode: requestedYoutubeSummaryMode = '',
+    responseLangCode = '',
     skipAppendUserMessage = false,
     existingChatIdOverride = null
   }) {
@@ -1944,7 +2104,10 @@ export default function App() {
       attachments: messageAttachments
     };
 
-    const ownerUid = currentUser.uid;
+    const ownerUid = currentUser?.uid || '';
+    if (!ownerUid) {
+      return { error: t.authRequiredToSend };
+    }
     let targetChatId = existingChatIdOverride || activeChatIdRef.current;
     const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
     let existingMessages = (currentChatObj?.messages || []).filter((m) => !m.isError);
@@ -2140,6 +2303,12 @@ export default function App() {
         ? findLatestWebsiteProjectInMessages(existingMessages)
         : null;
 
+      const detectedTurnLang = responseLangCode
+        || detectSpokenTextLanguage(trimmed, langMeta.code)
+        || langMeta.code;
+
+      const connectedPlatforms = formatConnectedPlatformsSummary(connectedConnectorIds, liveConnectorsState);
+
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2147,9 +2316,11 @@ export default function App() {
           messages: historyPayload,
           attachments: outgoingAttachments.length ? outgoingAttachments : undefined,
           systemInstruction: systemText || undefined,
+          langCode: detectedTurnLang,
           hasMapsContext: Boolean(mapsGroundingNote),
           mapsIntentType: mapsIntent.intentType || undefined,
           selectedModel: useFallbackMode ? FAST_MODEL_TIER : turnTier,
+          feature: settings.deepThinking || (!useFallbackMode && turnTier === SUPER_MODEL_TIER) ? 'deep' : 'chat',
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
           plusPlusUsedCount: currentHydrogenUsed,
@@ -2158,6 +2329,7 @@ export default function App() {
           selfReview: Boolean(selfReviewEnabled && routeDecision?.complex && !isWebsiteBuilderTurn && !resolvedYouTubeVideoUrl),
           smartCode: Boolean(settings.smartCode),
           bugFixer: Boolean(settings.bugFixer),
+          ...(connectedPlatforms.length ? { connectedPlatforms } : {}),
           ...(isWebsiteBuilderTurn ? { websiteBuilder: true } : {}),
           ...(isWebsiteBuilderTurn && existingWebsiteProject?.files?.length
             ? { existingWebsiteFiles: existingWebsiteProject.files }
@@ -2192,6 +2364,16 @@ export default function App() {
             saveDailyQuotaState(next);
             return next;
           });
+        }
+        const guardError = formatApiGuardError(
+          response.status,
+          data,
+          response.headers.get('Retry-After'),
+          t,
+          langMeta.code
+        );
+        if (guardError) {
+          throw new Error(guardError);
         }
         const serverErr = data?.error || data?.message || readableRaw;
         if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
@@ -2440,6 +2622,240 @@ export default function App() {
     setIsSending(false);
   }
 
+  function handleApprovePhoneControl(chatId, messageId) {
+    if (!chatId || !messageId) return;
+    const timerKey = `${chatId}:${messageId}`;
+    if (phoneSimTimersRef.current.has(timerKey)) {
+      window.clearTimeout(phoneSimTimersRef.current.get(timerKey));
+      phoneSimTimersRef.current.delete(timerKey);
+    }
+    updateMessageInChat(
+      chatId,
+      messageId,
+      (m) => (m.phoneControlTask
+        ? { ...m, phoneControlTask: applyPhoneControlTaskTransition(m.phoneControlTask, 'approve', langMeta.code) }
+        : m),
+      { syncCloud: false }
+    );
+    const timerId = window.setTimeout(() => {
+      phoneSimTimersRef.current.delete(timerKey);
+      updateMessageInChat(
+        chatId,
+        messageId,
+        (m) => (m.phoneControlTask
+          ? {
+              ...m,
+              phoneControlTask: applyPhoneControlTaskTransition(
+                m.phoneControlTask,
+                'simulation_complete',
+                langMeta.code
+              )
+            }
+          : m),
+        { syncCloud: true }
+      );
+    }, 650);
+    phoneSimTimersRef.current.set(timerKey, timerId);
+  }
+
+  function handleCancelPhoneControl(chatId, messageId) {
+    if (!chatId || !messageId) return;
+    const timerKey = `${chatId}:${messageId}`;
+    if (phoneSimTimersRef.current.has(timerKey)) {
+      window.clearTimeout(phoneSimTimersRef.current.get(timerKey));
+      phoneSimTimersRef.current.delete(timerKey);
+    }
+    updateMessageInChat(
+      chatId,
+      messageId,
+      (m) => (m.phoneControlTask
+        ? { ...m, phoneControlTask: applyPhoneControlTaskTransition(m.phoneControlTask, 'cancel', langMeta.code) }
+        : m),
+      { syncCloud: true }
+    );
+  }
+
+  async function executePhoneControlTurn({ promptText, messageAttachments = [] }) {
+    if (userIsBannedRef.current) {
+      return { error: t.bannedScreenTitle };
+    }
+    const trimmed = typeof promptText === 'string' ? promptText.trim() : '';
+    if (!trimmed) return { error: t.genericError };
+
+    const ownerUid = currentUser?.uid || '';
+    if (!ownerUid) {
+      return { error: t.authRequiredToSend };
+    }
+
+    const nowMs = Date.now();
+    const todayKey = getLocalCalendarDateString(new Date(nowMs));
+    const userLimit = clampDailyLimit(userProfile?.dailyLimit || credits.dailyLimit);
+    let currentHydrogenUsed = getHydrogenUsedToday(new Date(nowMs));
+    if (userProfile) {
+      const pq = getProfileHydrogenQuotaState(userProfile, todayKey, userLimit);
+      currentHydrogenUsed = pq.used;
+    }
+    const hydrogenExhausted = hasExhaustedDailyHydrogenAttempts({
+      usedCount: currentHydrogenUsed,
+      dailyLimit: userLimit
+    });
+    const useFallbackMode = activeModelTier === FAST_MODEL_TIER || hydrogenExhausted;
+
+    const now = Date.now();
+    const userMessage = {
+      id: createId('msg'),
+      role: 'user',
+      content: trimmed,
+      createdAt: now,
+      attachments: messageAttachments
+    };
+    const pcMessageId = createId('msg');
+    const initialPcMessage = {
+      id: pcMessageId,
+      role: 'assistant',
+      content: langMeta.code === 'ar'
+        ? 'جاري تحليل أمر الهاتف وتجهيز بطاقة التأكيد...'
+        : 'Analyzing phone command and preparing confirmation card...',
+      createdAt: now + 1
+    };
+
+    let targetChatId = activeChatIdRef.current;
+    const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
+    const existingMessages = (currentChatObj?.messages || []).filter((m) => !m.isError);
+    let chatAfterInit = null;
+
+    if (!targetChatId || !currentChatObj) {
+      targetChatId = createId('chat');
+      activeChatIdRef.current = targetChatId;
+      const newChat = {
+        id: targetChatId,
+        title: trimmed.slice(0, 48) || t.defaultChatTitle,
+        createdAt: now,
+        updatedAt: now,
+        messages: [userMessage, initialPcMessage]
+      };
+      chatAfterInit = newChat;
+      setChats((prev) => [newChat, ...prev]);
+      setActiveChatId(targetChatId);
+    } else {
+      chatAfterInit = {
+        ...currentChatObj,
+        updatedAt: now,
+        title: currentChatObj.messages.length === 0 ? trimmed.slice(0, 48) : currentChatObj.title,
+        messages: [...existingMessages, userMessage, initialPcMessage]
+      };
+      setChats((prev) =>
+        prev.map((chat) => (chat.id === targetChatId ? chatAfterInit : chat))
+      );
+    }
+
+    if (chatAfterInit) {
+      syncChatToCloud(ownerUid, chatAfterInit);
+    }
+
+    const controller = new AbortController();
+    phoneControlAbortRef.current = { controller, chatId: targetChatId, messageId: pcMessageId };
+    setIsSending(true);
+
+    try {
+      const historyPayload = buildChatHistoryPayload([...existingMessages, userMessage], 6);
+      const response = await fetch('/api/phone-control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          prompt: trimmed,
+          messages: historyPayload,
+          langCode: detectSpokenTextLanguage(trimmed, langMeta.code) || langMeta.code,
+          useFallbackOnly: useFallbackMode
+        })
+      });
+
+      const rawText = await response.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
+
+      if (!response.ok || !data?.ok) {
+        const guardError = formatApiGuardError(
+          response.status,
+          data,
+          response.headers.get('Retry-After'),
+          t,
+          langMeta.code
+        );
+        if (guardError) {
+          throw new Error(guardError);
+        }
+        const serverErr = data?.error || data?.message || t.genericError;
+        if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
+          setGlobalCapacityExhausted(true);
+          throw new Error(t.globalQuotaExhaustedMessage);
+        }
+        throw new Error(serverErr);
+      }
+
+      const commands = Array.isArray(data.commands) ? data.commands : [];
+      const replyText = typeof data.reply === 'string' && data.reply.trim()
+        ? data.reply.trim()
+        : '';
+
+      updateMessageInChat(
+        targetChatId,
+        pcMessageId,
+        (m) => ({
+          ...m,
+          content: replyText,
+          phoneControlTask: commands.length > 0
+            ? {
+                goal: trimmed,
+                status: 'pending_confirmation',
+                commands
+              }
+            : null
+        }),
+        { syncCloud: true }
+      );
+      scrollToBottom();
+      return { replyText };
+    } catch (err) {
+      const isAbort = err && (err.name === 'AbortError' || String(err).toLowerCase().includes('abort'));
+      if (isAbort) {
+        updateMessageInChat(
+          targetChatId,
+          pcMessageId,
+          (m) => ({
+            ...m,
+            content: t.phoneControlEmergencyNotice
+          }),
+          { syncCloud: true }
+        );
+        return { stopped: true };
+      }
+      const friendlyMsg = err instanceof Error && err.message ? err.message : t.genericError;
+      updateMessageInChat(
+        targetChatId,
+        pcMessageId,
+        (m) => ({
+          ...m,
+          isError: true,
+          content: friendlyMsg
+        }),
+        { syncCloud: false }
+      );
+      setError(friendlyMsg);
+      return { error: friendlyMsg };
+    } finally {
+      if (phoneControlAbortRef.current?.controller === controller) {
+        phoneControlAbortRef.current = null;
+      }
+      setIsSending(false);
+    }
+  }
+
   async function executeAgentTurn({ promptText, messageAttachments = [] }) {
     if (userIsBannedRef.current) {
       return { error: t.bannedScreenTitle };
@@ -2506,7 +2922,10 @@ export default function App() {
       createdAt: now + 1
     };
 
-    const ownerUid = currentUser.uid;
+    const ownerUid = currentUser?.uid || '';
+    if (!ownerUid) {
+      return { error: t.authRequiredToSend };
+    }
     let targetChatId = activeChatIdRef.current;
     const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
     const existingMessages = currentChatObj?.messages || [];
@@ -2559,6 +2978,7 @@ export default function App() {
           goal: trimmed,
           messages: historyPayload,
           systemInstruction: settings.systemInstruction.trim() || undefined,
+          langCode: detectSpokenTextLanguage(trimmed, langMeta.code) || langMeta.code,
           selectedModel: useFallbackMode ? FAST_MODEL_TIER : activeModelTier,
           model: useFallbackMode ? GEMINI_FALLBACK_LITE_MODEL_ID : GEMINI_HYDROGEN_MODEL_ID,
           useFallbackOnly: useFallbackMode,
@@ -2578,6 +2998,16 @@ export default function App() {
           data = rawText ? JSON.parse(rawText) : {};
         } catch {
           data = {};
+        }
+        const guardError = formatApiGuardError(
+          response.status,
+          data,
+          response.headers.get('Retry-After'),
+          t,
+          langMeta.code
+        );
+        if (guardError) {
+          throw new Error(guardError);
         }
         const serverErr = data?.error || data?.message || t.genericError;
         if (isQuotaExhaustedResponse(response.status, data, serverErr)) {
@@ -2982,7 +3412,10 @@ export default function App() {
       createdAt: now + 1
     };
 
-    const ownerUid = currentUser.uid;
+    const ownerUid = currentUser?.uid || '';
+    if (!ownerUid) {
+      return { error: t.authRequiredToSend };
+    }
     let targetChatId = activeChatIdRef.current;
     const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
     let chatAfterInit = null;
@@ -3198,20 +3631,48 @@ export default function App() {
     setAttachMenuOpen(false);
     setModelMenuOpen(false);
     setError('');
+    if (!voiceCallOpen && typeof window !== 'undefined') {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!window.__plusAiSharedAudioCtx) {
+            window.__plusAiSharedAudioCtx = new AudioCtx();
+          }
+          if (window.__plusAiSharedAudioCtx.state === 'suspended') {
+            window.__plusAiSharedAudioCtx.resume().catch(() => {});
+          }
+        }
+      } catch {
+        // Ignore AudioContext warmup errors.
+      }
+      const hasSpeechRecognition = Boolean(getSpeechRecognitionConstructor(window));
+      if (!hasSpeechRecognition && currentUser && navigator.mediaDevices?.getUserMedia) {
+        micWarmupPromiseRef.current = navigator.mediaDevices.getUserMedia({ audio: true })
+          .then((stream) => {
+            for (const track of stream.getTracks()) track.stop();
+            return { ok: true };
+          })
+          .catch((err) => ({ ok: false, error: err }));
+      } else {
+        micWarmupPromiseRef.current = null;
+      }
+    }
     setVoiceCallOpen((prev) => !prev);
   }
 
-  async function handleSendVoiceTurn(spokenText) {
+  async function handleSendVoiceTurn(spokenText, opts = {}) {
     if (userIsBannedRef.current) {
       return { error: t.bannedScreenTitle };
     }
     if (!currentUser) {
       return { error: t.authRequiredToSend };
     }
-    const voiceInstruction = buildVoiceSystemInstruction(settings.systemInstruction, langMeta.code);
+    const turnLang = opts?.detectedLang || detectSpokenTextLanguage(spokenText, langMeta.code) || langMeta.code;
+    const voiceInstruction = buildVoiceSystemInstruction(settings.systemInstruction, turnLang);
     return executeChatTurn({
       promptText: spokenText,
-      extraSystemInstruction: voiceInstruction
+      extraSystemInstruction: voiceInstruction,
+      responseLangCode: turnLang
     });
   }
 
@@ -3289,6 +3750,7 @@ export default function App() {
       && !videoMode
       && !settings.websiteBuilder
       && !settings.agentMode
+      && !settings.phoneControl
       && (imageMode || (!settings.smartCode && !settings.bugFixer && trimmed && isImageGenerationRequest(trimmed)));
 
     const outgoingAttachments = attachments.map(({ mimeType, data }) => ({ mimeType, data }));
@@ -3316,7 +3778,11 @@ export default function App() {
         createdAt: now,
         attachments: messageAttachments
       };
-      const ownerUid = currentUser.uid;
+      const ownerUid = currentUser?.uid || '';
+      if (!ownerUid) {
+        openAuthDialog('login', t.authRequiredToSend);
+        return;
+      }
       let targetChatId = activeChatIdRef.current;
       const currentChatObj = targetChatId ? chatsRef.current.find((c) => c.id === targetChatId) : null;
       let chatAfterUserMsg = null;
@@ -3379,6 +3845,7 @@ export default function App() {
         )
       );
 
+      setIsSending(true);
       try {
         const result = await generateImageViaApi(trimmed, {
           style: activeStyle,
@@ -3477,6 +3944,8 @@ export default function App() {
           }),
           { syncCloud: true }
         );
+      } finally {
+        setIsSending(false);
       }
       return;
     }
@@ -3488,6 +3957,23 @@ export default function App() {
 
     if (settings.agentMode && !detectedYouTubeLink.hasYouTubeLink && trimmed) {
       await executeAgentTurn({
+        promptText: trimmed,
+        messageAttachments
+      });
+      return;
+    }
+
+    const shouldRunPhoneControl = !detectedYouTubeLink.hasYouTubeLink
+      && !imageMode
+      && !videoMode
+      && !settings.websiteBuilder
+      && !settings.smartCode
+      && !settings.bugFixer
+      && trimmed
+      && (settings.phoneControl || isPhoneControlCommandIntent(trimmed));
+
+    if (shouldRunPhoneControl) {
+      await executePhoneControlTurn({
         promptText: trimmed,
         messageAttachments
       });
@@ -3722,8 +4208,8 @@ export default function App() {
                         data-chat-id={chat.id}
                         onClick={() => handleSelectChat(chat.id)}
                       >
-                        <span className="history-text">{chat.title}</span>
-                        <span className="history-count">{chat.messages.length}</span>
+                        <span className="history-text" dir="auto">{chat.title}</span>
+                        <span className="history-count">{formatLocalizedNumber(chat.messages.length, langMeta.code)}</span>
                       </button>
                       <button
                         type="button"
@@ -3946,6 +4432,7 @@ export default function App() {
             onRequireAuth={() => openAuthDialog('login', t.authRequiredToSend)}
             onSendVoiceTurn={handleSendVoiceTurn}
             onPhaseChange={setVoiceCallPhase}
+            micWarmupPromiseRef={micWarmupPromiseRef}
             langCode={langMeta.code}
             t={t}
             EmblemIcon={PlusAiEmblemIcon}
@@ -4016,14 +4503,14 @@ export default function App() {
                             {msg.imageErrorMessage || t.imageLoadError}
                           </div>
                         ) : msg.imageUrl ? (
-                          <img
-                            src={msg.imageUrl}
-                            alt={msg.prompt || t.imageAlt}
-                            className={msg.imageLoading ? 'image-generation-pending' : 'image-generation-ready'}
-                            onLoad={() => handleImageLoad(activeChat.id, msg.id)}
-                            onError={() => handleImageError(activeChat.id, msg)}
-                          />
-                        ) : null}
+                            <img
+                              src={msg.imageUrl}
+                              alt={msg.prompt || t.imageAlt}
+                              className={msg.imageLoading ? 'image-generation-pending' : 'image-generation-ready'}
+                              onLoad={() => activeChat?.id && handleImageLoad(activeChat.id, msg.id)}
+                              onError={() => activeChat?.id && handleImageError(activeChat.id, msg)}
+                            />
+                          ) : null}
                         {msg.imageUrl && !msg.imageLoading && !msg.imageError && (
                           <div className="image-card-actions">
                             <button
@@ -4039,9 +4526,9 @@ export default function App() {
                               type="button"
                               className="image-download-button"
                               data-testid="image-regenerate-button"
-                              onClick={() => handleRegenerateImage(activeChat.id, msg)}
+                              onClick={() => activeChat?.id && handleRegenerateImage(activeChat.id, msg)}
                             >
-                              <span>{ZAKA_TEXT.regenerateImage}</span>
+                              <span>{t.regenerateImage}</span>
                             </button>
                           </div>
                         )}
@@ -4059,25 +4546,35 @@ export default function App() {
                         {msg.role === 'assistant' && msg.videoTask && (
                           <VideoGenerationCard
                             task={msg.videoTask}
+                            langCode={langMeta.code}
                             t={t}
                             onCancel={(msg.videoTask.status === 'submitting' || msg.videoTask.status === 'polling')
                               ? handleCancelVideoWait
                               : undefined}
                           />
                         )}
+                        {msg.role === 'assistant' && msg.phoneControlTask && (
+                          <PhoneControlCard
+                            task={msg.phoneControlTask}
+                            langCode={langMeta.code}
+                            t={t}
+                            onApprove={() => activeChat?.id && handleApprovePhoneControl(activeChat.id, msg.id)}
+                            onCancel={() => activeChat?.id && handleCancelPhoneControl(activeChat.id, msg.id)}
+                          />
+                        )}
                         {Boolean(msg.content?.trim()) && (
                           msg.isError ? (
                             <div className="message-inline-error" data-testid="message-inline-error" role="alert">
-                              <p className="message-inline-error-text">{msg.content}</p>
+                              <p className="message-inline-error-text" dir="auto">{msg.content}</p>
                               {msg.retryPayload && (
                                 <button
                                   type="button"
                                   className="message-retry-button"
                                   data-testid="message-retry-button"
                                   disabled={isSending}
-                                  onClick={() => handleRetryChatError(activeChat.id, msg)}
+                                  onClick={() => activeChat?.id && handleRetryChatError(activeChat.id, msg)}
                                 >
-                                  {ZAKA_TEXT.retryButton}
+                                  {t.retryButton}
                                 </button>
                               )}
                             </div>
@@ -4328,8 +4825,8 @@ export default function App() {
           {imageMode && (
             <div className="image-options-bar" data-testid="image-options-bar">
               <div className="video-controls-row">
-                <div className="video-control-group" role="group" aria-label={ZAKA_TEXT.imageStyleLabel}>
-                  <span className="video-control-label">{ZAKA_TEXT.imageStyleLabel}:</span>
+                <div className="video-control-group" role="group" aria-label={t.imageStyleLabel}>
+                  <span className="video-control-label">{t.imageStyleLabel}:</span>
                   {IMAGE_STYLE_OPTIONS.map((opt) => {
                     const active = imageStyle === opt.id;
                     return (
@@ -4347,8 +4844,8 @@ export default function App() {
                   })}
                 </div>
 
-                <div className="video-control-group" role="group" aria-label={ZAKA_TEXT.imageRatioLabel}>
-                  <span className="video-control-label">{ZAKA_TEXT.imageRatioLabel}:</span>
+                <div className="video-control-group" role="group" aria-label={t.imageRatioLabel}>
+                  <span className="video-control-label">{t.imageRatioLabel}:</span>
                   {IMAGE_SIZE_OPTIONS.map((opt) => {
                     const active = imageAspectRatio === opt.id;
                     return (
@@ -4478,6 +4975,7 @@ export default function App() {
 
             <textarea
               ref={messageInputRef}
+              dir="auto"
               className="message-input"
               rows={1}
               value={input}
@@ -4496,13 +4994,15 @@ export default function App() {
                     ? t.videoModePlaceholder
                     : (imageMode
                       ? t.imagePlaceholder
-                      : (settings.agentMode
-                        ? t.agentModePlaceholder
-                        : (settings.websiteBuilder
-                          ? t.websiteBuilderPlaceholder
-                          : (settings.bugFixer
-                            ? t.bugFixerPlaceholder
-                            : (settings.smartCode ? t.smartCodePlaceholder : t.placeholder))))))
+                      : (settings.phoneControl
+                        ? t.phoneControlPlaceholder
+                        : (settings.agentMode
+                          ? t.agentModePlaceholder
+                          : (settings.websiteBuilder
+                            ? t.websiteBuilderPlaceholder
+                            : (settings.bugFixer
+                              ? t.bugFixerPlaceholder
+                              : (settings.smartCode ? t.smartCodePlaceholder : t.placeholder)))))))
               }
             />
 
@@ -4523,12 +5023,12 @@ export default function App() {
               data-testid={imageMode ? 'generate-image-submit' : 'send-message-submit'}
               className={`send-button ${imageMode ? 'send-button-generate' : ''}`}
               disabled={isSending || (imageMode ? !input.trim() : (!input.trim() && attachments.length === 0))}
-              aria-label={imageMode ? ZAKA_TEXT.generateImageBtn : t.send}
+              aria-label={imageMode ? t.generateImageBtn : t.send}
             >
               {imageMode ? (
                 <>
                   <ImageCreateIcon />
-                  <span>{ZAKA_TEXT.generateImageBtn}</span>
+                  <span>{t.generateImageBtn}</span>
                 </>
               ) : (
                 <SendIcon />
@@ -4547,7 +5047,7 @@ export default function App() {
                 type="button"
                 className="tools-scroll-btn tools-scroll-right"
                 data-testid="tools-scroll-right"
-                aria-label={langMeta.code === 'ar' ? 'تمرير الأدوات لليمين' : 'Scroll tools right'}
+                aria-label={t.scrollToolsRight}
                 onClick={() => handleScrollToolsRail('right')}
               >
                 <RailChevronRightIcon />
@@ -4636,6 +5136,17 @@ export default function App() {
                 <VideoModeIcon />
                 <span>{t.videoMode}</span>
               </button>
+
+              <button
+                type="button"
+                data-testid="phone-control-button"
+                className={`bug-fixer-button phone-control-button ${settings.phoneControl ? 'bug-fixer-active' : ''}`}
+                aria-pressed={Boolean(settings.phoneControl)}
+                onClick={(e) => handleSelectComposerTool('phoneControl', e.currentTarget)}
+              >
+                <PhoneControlIcon />
+                <span>{t.phoneControlMode}</span>
+              </button>
             </div>
 
             {toolsRailOverflow.hasMoreLeft && (
@@ -4643,7 +5154,7 @@ export default function App() {
                 type="button"
                 className="tools-scroll-btn tools-scroll-left"
                 data-testid="tools-scroll-left"
-                aria-label={langMeta.code === 'ar' ? 'تمرير الأدوات لليسار' : 'Scroll tools left'}
+                aria-label={t.scrollToolsLeft}
                 onClick={() => handleScrollToolsRail('left')}
               >
                 <RailChevronLeftIcon />
@@ -4677,7 +5188,7 @@ export default function App() {
                 query={connectorQuery}
                 onQueryChange={setConnectorQuery}
                 liveState={liveConnectorsState}
-                onUpdateLiveState={setLiveConnectorsState}
+                onUpdateLiveState={handleUpdateLiveConnectorsState}
                 onEnsureConnected={(connectorId) => {
                   setConnectedConnectorIds((prev) => (
                     prev.includes(connectorId)
@@ -4784,14 +5295,37 @@ export default function App() {
                     <span className="settings-slider" />
                   </label>
                 </div>
+
+                <div className="settings-row">
+                  <div>
+                    <div className="settings-item-title">{t.voiceSelectLabel}</div>
+                    <small>
+                      {langMeta.code === 'ar'
+                        ? 'يبقى الصوت المختار مثبتاً للاستماع والمكالمات الصوتية'
+                        : 'Your selected voice stays pinned for listening and voice calls'}
+                    </small>
+                  </div>
+                  <select
+                    data-testid="settings-voice-select"
+                    value={settings.ttsVoice}
+                    aria-label={t.voiceSelectLabel}
+                    onChange={(e) => updateSetting('ttsVoice', e.target.value)}
+                  >
+                    {TTS_PRESET_VOICES.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {langMeta.code === 'ar' ? voice.labelAr : voice.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="settings-section">
-                <h3>{ZAKA_TEXT.sectionTitle}</h3>
+                <h3>{t.zakaAgentSection}</h3>
                 <div className="settings-row">
                   <div>
-                    <div className="settings-item-title">{ZAKA_TEXT.autoRoute}</div>
-                    <small>{ZAKA_TEXT.autoRouteDesc}</small>
+                    <div className="settings-item-title">{t.autoRouteLabel}</div>
+                    <small>{t.autoRouteDesc}</small>
                   </div>
                   <label className="settings-switch">
                     <input
@@ -4804,8 +5338,8 @@ export default function App() {
                 </div>
                 <div className="settings-row">
                   <div>
-                    <div className="settings-item-title">{ZAKA_TEXT.selfReview}</div>
-                    <small>{ZAKA_TEXT.selfReviewDesc}</small>
+                    <div className="settings-item-title">{t.selfReviewLabel}</div>
+                    <small>{t.selfReviewDesc}</small>
                   </div>
                   <label className="settings-switch">
                     <input
@@ -4839,7 +5373,7 @@ export default function App() {
                     <div className="settings-item-title">
                       {t.creditsSettingsTitle}:{' '}
                       <strong>
-                        {credits.remaining} {credits.remaining === 1 ? t.creditsUnitSingle : t.creditsUnitPlural}
+                        {formatLocalizedNumber(credits.remaining, langMeta.code)} {credits.remaining === 1 ? t.creditsUnitSingle : t.creditsUnitPlural}
                       </strong>
                     </div>
                     <small>{t.creditsSettingsDesc}</small>
@@ -4864,14 +5398,26 @@ export default function App() {
                 </div>
                 <div className="settings-row">
                   <div className="settings-item-title">
-                    {langMeta.code === 'ar' ? 'سياسة الخصوصية' : 'Privacy Policy'}
+                    {t.privacyPolicyLabel}
                   </div>
                   <a
                     href="/privacy.html"
                     className="settings-link-button"
                     data-testid="privacy-policy-link"
                   >
-                    {langMeta.code === 'ar' ? 'عرض السياسة' : 'View Policy'}
+                    {t.viewPolicyLabel}
+                  </a>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-item-title">
+                    {t.termsLabel}
+                  </div>
+                  <a
+                    href="/terms.html"
+                    className="settings-link-button"
+                    data-testid="terms-of-service-link"
+                  >
+                    {t.viewTermsLabel}
                   </a>
                 </div>
                 <div className="settings-row">

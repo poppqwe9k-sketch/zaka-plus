@@ -1,385 +1,253 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ذكاء بلس | Thaka Plus - مساعدك الذكي بـ 40 لغة و 50 موصل</title>
-    <style>
-        * { box-sizing: border-box; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif;
-            background-color: #f8fafc;
-            color: #0f172a;
-            line-height: 1.7;
-            margin: 0;
-            padding: 0;
-        }
-        header {
-            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-            color: white;
-            padding: 50px 20px;
-            text-align: center;
-        }
-        header h1 { margin: 0 0 10px; font-size: 32px; }
-        header p { color: #cbd5e1; margin: 0; font-size: 16px; }
-        .container { max-width: 820px; margin: 30px auto; padding: 0 20px; }
-        .section-title { font-size: 22px; margin: 30px 0 15px; color: #1e293b; }
-
-        /* بطاقات النماذج */
-        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 15px; margin-bottom: 30px; }
-        .card {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 14px;
-            padding: 20px;
-        }
-        .card h3 { margin: 0 0 8px; color: #2563eb; }
-        .code { background: #f1f5f9; padding: 2px 8px; border-radius: 5px; font-family: monospace; font-size: 13px; }
-
-        /* تصميم المكونات الإضافية (50 موصل) */
-        .plugins-container {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 18px;
-            padding: 25px;
-            margin-bottom: 30px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.03);
-        }
-        .sub-header { font-size: 15px; color: #475569; font-weight: bold; margin-bottom: 12px; display: flex; align-items: center; gap: 5px; }
-        .installed-bar {
-            display: flex;
-            gap: 12px;
-            margin-bottom: 22px;
-            flex-wrap: wrap;
-        }
-        .icon-box {
-            width: 52px;
-            height: 52px;
-            border-radius: 14px;
-            border: 1px solid #e2e8f0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 22px;
-            background: #f8fafc;
-            font-weight: bold;
-            color: #334155;
-        }
-        .icon-box-plus {
-            font-size: 15px;
-            background: #eff6ff;
-            color: #2563eb;
-            border-color: #bfdbfe;
-        }
-        .search-box {
-            width: 100%;
-            padding: 12px 16px;
-            border-radius: 12px;
-            border: 1px solid #cbd5e1;
-            font-size: 15px;
-            margin-bottom: 20px;
-            box-sizing: border-box;
-            background: #f8fafc;
-            color: #0f172a;
-        }
-        .plugin-list { display: flex; flex-direction: column; gap: 14px; }
-        .plugin-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding-bottom: 12px;
-            border-bottom: 1px solid #f1f5f9;
-        }
-        .plugin-item:last-child { border-bottom: none; padding-bottom: 0; }
-        .plugin-item.hidden { display: none; }
-        .plugin-info { display: flex; align-items: center; gap: 14px; min-width: 0; }
-        .plugin-logo {
-            width: 42px;
-            height: 42px;
-            border-radius: 12px;
-            background: #f1f5f9;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 19px;
-            flex-shrink: 0;
-        }
-        .plugin-text { min-width: 0; }
-        .plugin-text h4 { margin: 0; font-size: 15px; color: #0f172a; }
-        .plugin-text p { margin: 2px 0 0; font-size: 13px; color: #64748b; overflow-wrap: anywhere; }
-        .plugin-action {
-            width: 32px;
-            height: 32px;
-            border-radius: 9px;
-            border: 1px solid #e2e8f0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 15px;
-            color: #475569;
-            background: #ffffff;
-            flex-shrink: 0;
-        }
-        .empty-search {
-            text-align: center;
-            color: #64748b;
-            font-size: 14px;
-            padding: 16px 0;
-        }
-        .toggle-btn {
-            width: 100%;
-            padding: 12px;
-            margin-top: 15px;
-            background: #eff6ff;
-            color: #2563eb;
-            border: 1px solid #bfdbfe;
-            border-radius: 12px;
-            font-weight: bold;
-            font-size: 15px;
-            cursor: pointer;
-        }
-        .toggle-btn:hover { background: #dbeafe; }
-        .toggle-btn.hidden { display: none; }
-
-        /* سياسة الخصوصية */
-        .privacy-box {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 18px;
-            padding: 30px;
-            overflow-wrap: anywhere;
-        }
-        h2 { color: #1e293b; font-size: 19px; margin-top: 22px; }
-        .en { direction: ltr; text-align: left; margin-top: 35px; padding-top: 25px; border-top: 2px dashed #e2e8f0; }
-        footer { text-align: center; padding: 25px; color: #64748b; font-size: 14px; overflow-wrap: anywhere; }
-        .footer-back { margin-top: 8px; }
-        .footer-back a { color: #2563eb; text-decoration: none; font-weight: 600; }
-        .footer-back a:hover { text-decoration: underline; }
-        @media (max-width: 600px) {
-            header { padding: 36px 16px; }
-            header h1 { font-size: 26px; }
-            .container { margin: 20px auto; padding: 0 14px; }
-            .plugins-container, .privacy-box { padding: 18px; }
-        }
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Plus AI</title>
+  <meta name="description" content="Official GDPR-compliant Privacy Policy for Plus AI covering local IndexedDB storage, account sync, AI processing, optional Workspace integrations, and data subject rights." />
+  <link rel="canonical" href="https://zaka-plus-web.poppqwe9k.workers.dev/privacy.html" />
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Tahoma, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.72;
+    }
+    header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      color: #ffffff;
+      padding: 40px 20px;
+      text-align: center;
+    }
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 30px;
+      letter-spacing: -0.02em;
+    }
+    header p {
+      margin: 0 auto 18px;
+      max-width: 680px;
+      color: #cbd5e1;
+      font-size: 15px;
+    }
+    .topbar-controls {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    .lang-btn, .nav-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid rgba(255,255,255,0.22);
+      background: rgba(255,255,255,0.1);
+      color: #ffffff;
+    }
+    .lang-btn.active {
+      background: #ffffff;
+      color: #0f172a;
+      border-color: #ffffff;
+    }
+    .container {
+      max-width: 860px;
+      margin: 30px auto;
+      padding: 0 18px 40px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 2px 12px rgba(15, 23, 42, 0.04);
+      overflow-wrap: anywhere;
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 24px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      font-size: 14px;
+      margin-bottom: 24px;
+    }
+    h2 {
+      margin: 26px 0 10px;
+      font-size: 19px;
+      color: #0f172a;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 6px;
+    }
+    ul {
+      padding-inline-start: 22px;
+      margin: 10px 0 16px;
+    }
+    li { margin-bottom: 8px; }
+    a { color: var(--accent); }
+    .hidden { display: none; }
+    footer {
+      text-align: center;
+      margin-top: 28px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .footer-links {
+      display: flex;
+      justify-content: center;
+      gap: 18px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    @media (max-width: 600px) {
+      .card { padding: 20px; }
+      header h1 { font-size: 24px; }
+    }
+  </style>
 </head>
 <body>
-
-<header>
-    <h1>ذكاء بلس | Thaka Plus</h1>
-    <p>مساعدك الذكي متعدد اللغات — يدعم 40 لغة عالمية و 50 موصلاً ذكياً</p>
-</header>
-
-<div class="container">
-    <!-- النماذج -->
-    <h2 class="section-title">نماذج الذكاء الاصطناعي</h2>
-    <div class="grid">
-        <div class="card">
-            <h3>بلس (Plus)</h3>
-            <span class="code">gemini-3.5-flash-lite</span>
-            <p>النموذج السريع المفتوح، متاح مجاناً وبلا حدود للأسئلة اليومية.</p>
-        </div>
-        <div class="card">
-            <h3>بلس بلاس (Plus+)</h3>
-            <span class="code">gemini-4-hydrogen</span>
-            <p>النموذج الفائق للتحليل العميق والمهام المعقدة (3 محاولات يومياً مجاناً، ثم ينتقل تلقائياً إلى بلس).</p>
-        </div>
+  <header>
+    <h1 id="pageHeaderTitle">Plus AI — Privacy Policy</h1>
+    <p id="pageHeaderSub">Global Privacy Notice, GDPR Compliance &amp; User Data Protection</p>
+    <div class="topbar-controls">
+      <button type="button" id="btnEn" class="lang-btn active" onclick="setLanguage('en')">English</button>
+      <button type="button" id="btnAr" class="lang-btn" onclick="setLanguage('ar')">العربية</button>
+      <a href="/terms.html" id="topTermsLink" class="nav-pill">Terms of Service</a>
+      <a href="/" id="topHomeLink" class="nav-pill">Back to App</a>
     </div>
+  </header>
 
-    <!-- المكونات الإضافية (50 موصل) -->
-    <h2 class="section-title">المكونات الإضافية (50 موصل)</h2>
-    <div class="plugins-container">
-        <div class="sub-header">المثبّتة والمتاحة ‹</div>
-        <div class="installed-bar">
-            <div class="icon-box" title="Telegram">✈️</div>
-            <div class="icon-box" title="Gmail">✉️</div>
-            <div class="icon-box" title="Google Drive">📁</div>
-            <div class="icon-box" title="YouTube">▶️</div>
-            <div class="icon-box" title="GitHub">🐙</div>
-            <div class="icon-box icon-box-plus">+50</div>
-        </div>
+  <main class="container">
+    <section id="section-en" class="card" lang="en" dir="ltr">
+      <div class="meta-row">
+        <span><strong>Product:</strong> Plus AI</span>
+        <span><strong>Last Updated:</strong> December 2026</span>
+        <span><strong>Contact:</strong> <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a></span>
+      </div>
 
-        <input type="text" id="pluginSearch" class="search-box" aria-label="ابحث في المكونات الإضافية الـ 50" placeholder="🔍 ابحث في المكونات الإضافية الـ 50..." oninput="filterPlugins()">
+      <p>Plus AI ("we", "our", or "the Service") is a multilingual AI assistant accessible across 40 languages. This Privacy Policy explains how we collect, process, store, and protect information when you use Plus AI, including disclosures required under the European Union General Data Protection Regulation (GDPR), UK GDPR, and mobile application store standards.</p>
 
-        <div class="sub-header">قائمة الموصلات (50) ‹</div>
-        <div class="plugin-list" id="pluginList"></div>
+      <h2>1. Data Controller &amp; Contact Information</h2>
+      <p>The operator responsible for Plus AI data processing is the Plus AI development team. For privacy requests, data access, or erasure inquiries, contact us at <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a>.</p>
 
-        <button type="button" class="toggle-btn" id="toggleBtn" aria-expanded="false" onclick="toggleAll()">عرض جميع الموصلات الـ 50 ⬇️</button>
-    </div>
+      <h2>2. Information We Collect</h2>
+      <ul>
+        <li><strong>Local Storage &amp; Chat Data:</strong> Conversations, interface language preferences, theme choices, and draft messages are stored locally in your browser via IndexedDB and localStorage so the application opens fast and works offline.</li>
+        <li><strong>Optional Account Information:</strong> If you choose to sign in to sync your chats across devices, we process basic account identifiers (such as user ID, email address, and display name) via Firebase Authentication and Firestore.</li>
+        <li><strong>User Prompts &amp; Attachments:</strong> Text prompts, uploaded images, PDFs, and audio clips that you explicitly submit are transmitted securely over HTTPS/TLS to generate responses, transcriptions, or audio output.</li>
+        <li><strong>Optional Connected Integrations:</strong> When you explicitly authorize third-party tools (such as Google Workspace or external OAuth connectors), only the scoped tokens and requested data needed to complete your instruction are accessed.</li>
+        <li><strong>Technical &amp; Security Metadata:</strong> Minimal server request logs (such as rate-limiting counters and browser language headers) used strictly for abuse prevention, edge routing, and service reliability.</li>
+      </ul>
 
-    <!-- سياسة الخصوصية -->
-    <div class="privacy-box">
-        <h1>سياسة الخصوصية - Thaka Plus (ذكاء بلس)</h1>
-        <p><strong>تاريخ التحديث:</strong> ديسمبر 2026 | <strong>المطور:</strong> حيدر (Haider)</p>
-        <p>نحن في تطبيق <strong>Thaka Plus (ذكاء بلس)</strong> نحترم خصوصيتك ونلتزم بحماية بياناتك الشخصية.</p>
+      <h2>3. Legal Bases for Processing (GDPR Article 6)</h2>
+      <ul>
+        <li><strong>Performance of a Contract (Art. 6(1)(b)):</strong> Processing prompts, voice turns, and synced chats to deliver the Plus AI assistant features you request.</li>
+        <li><strong>Consent (Art. 6(1)(a)):</strong> Enabling optional microphone/voice input, location-aware map lookups, or optional OAuth integrations. You may revoke consent at any time.</li>
+        <li><strong>Legitimate Interests (Art. 6(1)(f)):</strong> Protecting service security, preventing automated abuse, enforcing fair usage quotas, and maintaining system stability.</li>
+      </ul>
 
-        <h2>1. البيانات التي نجمعها</h2>
-        <p>يجمع التطبيق الحد الأدنى من البيانات لتشغيل الخدمة بـ 40 لغة عالمية، مثل إعدادات اللغة المختارة، نوع الجهاز، والمدخلات النصية لغرض معالجتها والرد عليها، بالإضافة إلى تقارير الأعطال المجهولة.</p>
+      <h2>4. How AI Inputs &amp; Connectors Are Handled</h2>
+      <p>We do not sell your personal information, serve behavioral advertising, or share your private conversations with third-party data brokers. AI inference requests are sent exclusively to fulfill your active request. Optional Google Workspace or third-party OAuth credentials stay scoped to the permissions you grant, and Plus AI complies with the Google API Services User Data Policy (Limited Use requirements) whenever Workspace scopes are authorized.</p>
 
-        <h2>2. المكونات الإضافية والموصلات (50 Connectors)</h2>
-        <p>يوفّر التطبيق 50 مكوناً إضافياً وموصلاً (مثل <strong>Telegram</strong>، خدمات <strong>Google</strong>، وأدوات الإنتاجية والبحث). يتم الربط مع هذه الخدمات <strong>فقط بموافقتك وإذنك المباشر</strong> لتنفيذ المهام المطلوبة من داخل المحادثة. نحن لا نخزن كلمات مرور حساباتك ولا نبيع أو نشارك بياناتك مع أي طرف ثالث.</p>
+      <h2>5. Retention &amp; International Transfers</h2>
+      <p>Local chat records remain on your device until you clear them or clear browser storage. Cloud-synced conversations remain stored only while your account is active or until you delete individual chats or your account. Because Plus AI operates on global edge infrastructure, temporary request routing may process data securely across encrypted edge locations with standard safeguards.</p>
 
-        <h2>3. التواصل معنا</h2>
-        <p>لأي استفسار، تواصل مع المطور حيدر عبر البريد: <a href="mailto:poppqwe9Haider@gmail.com">poppqwe9Haider@gmail.com</a></p>
+      <h2>6. Your GDPR Rights (Articles 15–22)</h2>
+      <p>If you are located in the EEA, UK, or a jurisdiction with similar rights, you have the right to:</p>
+      <ul>
+        <li><strong>Access &amp; Portability:</strong> Request a copy of personal data linked to your account in a structured format.</li>
+        <li><strong>Rectification &amp; Erasure:</strong> Update inaccurate account details or request permanent deletion ("Right to be Forgotten") via <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a>.</li>
+        <li><strong>Restriction &amp; Objection:</strong> Object to or restrict specific processing activities where applicable.</li>
+        <li><strong>Withdraw Consent &amp; Lodge a Complaint:</strong> Withdraw optional permissions inside Settings at any time, and lodge a complaint with your local data protection authority.</li>
+      </ul>
 
-        <div class="en">
-            <h1>Privacy Policy - Thaka Plus</h1>
-            <p><strong>Effective Date:</strong> December 2026 | <strong>Developer:</strong> Haider</p>
-            <p><strong>Thaka Plus</strong> supports 40 global languages and 50 smart connectors, and is committed to protecting your privacy.</p>
+      <h2>7. Children's Privacy</h2>
+      <p>Plus AI is not directed to children under 13 years of age (or under 16 in EEA jurisdictions requiring parental consent). We do not knowingly collect personal data from children without verified parental authorization.</p>
 
-            <h2>1. Information We Collect</h2>
-            <p>We collect minimal technical data such as preferred language settings, device type, user prompts for AI processing, and anonymous crash logs to maintain app stability.</p>
+      <h2>8. Changes to This Policy</h2>
+      <p>We may update this Privacy Policy periodically as features evolve. The "Last Updated" date at the top indicates the latest revision. Continued use after updates constitutes acceptance of the revised policy.</p>
+    </section>
 
-            <h2>2. Plugins &amp; Connectors (50 Integrations)</h2>
-            <p>Thaka Plus offers 50 plugins and external connectors (such as <strong>Telegram</strong>, <strong>Google</strong> services, productivity, and search tools). These integrations are accessed <strong>strictly upon your explicit permission</strong> to perform requested tasks within the chat. We never store your account passwords, nor do we sell or share your data with third parties.</p>
+    <section id="section-ar" class="card hidden" lang="ar" dir="rtl">
+      <div class="meta-row">
+        <span><strong>التطبيق:</strong> Plus AI</span>
+        <span><strong>آخر تحديث:</strong> ديسمبر 2026</span>
+        <span><strong>التواصل:</strong> <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a></span>
+      </div>
 
-            <h2>3. Contact Us</h2>
-            <p>For inquiries, contact developer Haider at: <a href="mailto:poppqwe9Haider@gmail.com">poppqwe9Haider@gmail.com</a></p>
-        </div>
-    </div>
-</div>
+      <p>تطبيق <strong>Plus AI</strong> هو مساعد ذكاء اصطناعي متعدد اللغات يدعم 40 لغة عالمية. توضح سياسة الخصوصية هذه كيفية جمع ومعالجة وحماية بياناتك عند استخدام الخدمة، بما يتوافق مع اللائحة العامة لحماية البيانات (GDPR) ومعايير متاجر التطبيقات.</p>
 
-<footer>
-    تطوير: حيدر (Haider) — poppqwe9Haider@gmail.com
-    <div class="footer-back"><a href="/">العودة إلى التطبيق | Back to App</a></div>
-</footer>
+      <h2>1. المسؤول عن البيانات والتواصل</h2>
+      <p>يتولى فريق تطوير <strong>Plus AI</strong> مسؤولية تشغيل الخدمة وحماية البيانات. لأي استفسارات أو طلبات وصول أو حذف للبيانات، يرجى مراسلتنا عبر البريد: <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a>.</p>
 
-<script>
-    const connectors = [
-        { icon: "✈️", name: "Telegram", desc: "إدارة البوتات، تلخيص القنوات، والرد التلقائي" },
-        { icon: "✉️", name: "Gmail", desc: "قراءة، تلخيص، وصياغة رسائل البريد الإلكتروني" },
-        { icon: "📁", name: "Google Drive", desc: "البحث في الملفات السحابية وتحليلها" },
-        { icon: "📄", name: "Google Docs", desc: "كتابة وتعديل وتلخيص المستندات" },
-        { icon: "📊", name: "Google Sheets", desc: "تحليل البيانات وإنشاء المعادلات والجداول" },
-        { icon: "📅", name: "Google Calendar", desc: "جدولة المواعيد والتذكيرات الصوتية والنصية" },
-        { icon: "▶️", name: "YouTube", desc: "تلخيص الفيديوهات الطويلة واستخراج النقاط المهمة" },
-        { icon: "🌐", name: "Web Search", desc: "البحث الحي وجلب أحدث المعلومات من الإنترنت" },
-        { icon: "🐙", name: "GitHub", desc: "مراجعة الأكواد وإدارة المستودعات وطلبات الدمج" },
-        { icon: "🗺️", name: "Google Maps", desc: "استكشاف الأماكن القريبة وحساب المسارات والاتجاهات" },
-        { icon: "👥", name: "Google Contacts", desc: "البحث في جهات الاتصال وتنظيم معلوماتها" },
-        { icon: "☑️", name: "Google Tasks", desc: "إنشاء قوائم المهام اليومية وتتبع إنجازها" },
-        { icon: "📝", name: "Google Keep", desc: "حفظ الملاحظات السريعة والأفكار وتلخيصها" },
-        { icon: "📽️", name: "Google Slides", desc: "إعداد وتنسيق وتلخيص العروض التقديمية" },
-        { icon: "📋", name: "Google Forms", desc: "تصميم الاستبيانات وتحليل نتائج الردود" },
-        { icon: "🎥", name: "Google Meet", desc: "جدولة الاجتماعات المرئية وتلخيص نقاطها" },
-        { icon: "💬", name: "WhatsApp", desc: "صياغة الرسائل الاحترافية وتنظيم الردود" },
-        { icon: "💼", name: "Slack", desc: "تلخيص قنوات العمل ومتابعة رسائل الفرق" },
-        { icon: "🎮", name: "Discord", desc: "إدارة الخوادم وتلخيص نقاشات المجتمع" },
-        { icon: "🏢", name: "Microsoft Teams", desc: "متابعة الاجتماعات وتلخيص مهام الفريق" },
-        { icon: "📧", name: "Outlook", desc: "تنظيم البريد المهني وإدارة المواعيد" },
-        { icon: "📓", name: "Notion", desc: "بناء قواعد المعرفة وتنظيم الملاحظات والمشاريع" },
-        { icon: "🗂️", name: "Trello", desc: "تنظيم البطاقات ومتابعة مراحل العمل" },
-        { icon: "🎯", name: "Asana", desc: "تتبع المهام الجماعية وتوزيع الجداول الزمنية" },
-        { icon: "🐞", name: "Jira", desc: "إدارة التذاكر الهندسية وتتبع الأعطال البرمجية" },
-        { icon: "⚡", name: "Linear", desc: "إدارة سباقات التطوير السريع وإصدارات الفرق" },
-        { icon: "🎨", name: "Figma", desc: "تحليل تصاميم الواجهات ومراجعة المكونات" },
-        { icon: "🖌️", name: "Canva", desc: "اقتراح أفكار التصاميم والقوالب الإبداعية" },
-        { icon: "🖼️", name: "Leonardo.ai", desc: "توليد الصور الفنية والرسومات عالية الدقة" },
-        { icon: "✨", name: "Pollinations AI", desc: "إنشاء الصور الإبداعية الفورية من الوصف" },
-        { icon: "📑", name: "PDF Analyzer", desc: "قراءة ملفات PDF وتلخيص صفحاتها واستخراج البيانات" },
-        { icon: "📞", name: "Voice Call", desc: "مكالمات صوتية تفاعلية مباشرة مع المساعد الذكي" },
-        { icon: "🎙️", name: "Speech to Text", desc: "تحويل الصوت والإملاء إلى نص بدقة عبر 40 لغة" },
-        { icon: "🔊", name: "Text to Speech", desc: "قراءة الردود والمقالات بصوت طبيعي واضح" },
-        { icon: "🦊", name: "GitLab", desc: "متابعة المستودعات البرمجية وخطوط النشر" },
-        { icon: "💡", name: "Stack Overflow", desc: "البحث عن الحلول البرمجية وأفضل الممارسات" },
-        { icon: "📦", name: "Dropbox", desc: "الوصول إلى الملفات السحابية وتلخيص محتواها" },
-        { icon: "☁️", name: "OneDrive", desc: "مزامنة المستندات وتحليل ملفات Office" },
-        { icon: "🛒", name: "Shopify", desc: "صياغة أوصاف المنتجات ومتابعة أداء المتجر" },
-        { icon: "💳", name: "Stripe", desc: "مراجعة تقارير المدفوعات والفواتير السريعة" },
-        { icon: "📈", name: "HubSpot", desc: "تنظيم بيانات العملاء وحملات التسويق" },
-        { icon: "🤝", name: "Salesforce", desc: "متابعة صفقات المبيعات وسجلات العملاء" },
-        { icon: "🧱", name: "Airtable", desc: "قراءة الجداول الذكية وتحديث السجلات" },
-        { icon: "📹", name: "Zoom", desc: "تلخيص محاضر الاجتماعات واستخراج التوصيات" },
-        { icon: "🎵", name: "Spotify", desc: "اقتراح قوائم الصوت والبودكاست والموسيقى" },
-        { icon: "📚", name: "Wikipedia", desc: "استخراج الحقائق والمعلومات الموسوعية الموثقة" },
-        { icon: "⛅", name: "Weather Live", desc: "معرفة حالة الطقس والتوقعات المناخية الحية" },
-        { icon: "💱", name: "Currency & Crypto", desc: "تحويل العملات ومتابعة الأسعار لحظياً" },
-        { icon: "🌍", name: "Translator 40", desc: "ترجمة فورية دقيقة بين 40 لغة عالمية" },
-        { icon: "💻", name: "Smart Code", desc: "كتابة الأكواد وفحص الأخطاء وبناء المواقع" }
-    ];
+      <h2>2. البيانات التي نجمعها</h2>
+      <ul>
+        <li><strong>التخزين المحلي على جهازك:</strong> تُحفظ المحادثات وتفضيلات اللغة والمظهر محلياً في المتصفح عبر IndexedDB وlocalStorage لضمان السرعة والعمل دون اتصال.</li>
+        <li><strong>بيانات الحساب الاختيارية:</strong> عند تسجيل الدخول لمزامنة محادثاتك، نستخدم معرّفات أساسية (البريد الإلكتروني والمعرّف) عبر Firebase Authentication وFirestore.</li>
+        <li><strong>المدخلات والمرفقات:</strong> النصوص والصور وملفات PDF والمقاطع الصوتية التي ترسلها تُعالج عبر اتصال مشفر HTTPS/TLS لتوليد الردود أو الصوت أو التفريغ النصي.</li>
+        <li><strong>الموصلات الاختيارية:</strong> عند ربط خدمات خارجية بإذنك الصريح، يتم الوصول فقط للصلاحيات المحددة لتنفيذ طلبك ولا نقوم ببيع بياناتك أو مشاركتها.</li>
+      </ul>
 
-    const PREVIEW_COUNT = 6;
-    let showAll = false;
+      <h2>3. الأسس القانونية وحقوقك (GDPR)</h2>
+      <ul>
+        <li><strong>الحق في الوصول والنقل:</strong> يمكنك طلب نسخة من بيانات حسابك.</li>
+        <li><strong>الحق في التصحيح والحذف:</strong> يمكنك حذف المحادثات أو طلب مسح بياناتك بالكامل عبر <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a>.</li>
+        <li><strong>سحب الموافقة:</strong> يمكنك تعطيل الميكروفون أو الموقع أو أي موصل مرتبط في أي وقت من الإعدادات.</li>
+      </ul>
 
-    const listEl = document.getElementById("pluginList");
-    const searchInput = document.getElementById("pluginSearch");
-    const toggleBtn = document.getElementById("toggleBtn");
+      <h2>4. خصوصية الأطفال والتحديثات</h2>
+      <p>الخدمة غير مخصصة للأطفال دون سن 13 عاماً (أو 16 عاماً حيثما يفرض القانون موافقة ولي الأمر). سيتم نشر أي تحديثات لهذه السياسة في هذه الصفحة مع تحديث التاريخ أعلاه.</p>
+    </section>
 
-    function renderPlugins() {
-        const query = (searchInput.value || "").trim().toLowerCase();
-        listEl.replaceChildren();
+    <footer>
+      <div>Plus AI — <a href="mailto:poppqwe9j@gmail.com">poppqwe9j@gmail.com</a></div>
+      <div class="footer-links">
+        <a href="/terms.html" id="footerTermsLink">Terms of Service</a>
+        <a href="/" id="footerHomeLink">Back to Plus AI</a>
+      </div>
+    </footer>
+  </main>
 
-        const filtered = query
-            ? connectors.filter((item) =>
-                item.name.toLowerCase().includes(query) ||
-                item.desc.toLowerCase().includes(query)
-            )
-            : (showAll ? connectors : connectors.slice(0, PREVIEW_COUNT));
-
-        if (filtered.length === 0) {
-            const empty = document.createElement("div");
-            empty.className = "empty-search";
-            empty.textContent = "لا توجد موصلات مطابقة لبحثك.";
-            listEl.appendChild(empty);
-        } else {
-            filtered.forEach((item, index) => {
-                const row = document.createElement("div");
-                row.className = "plugin-item";
-
-                const info = document.createElement("div");
-                info.className = "plugin-info";
-
-                const logo = document.createElement("div");
-                logo.className = "plugin-logo";
-                logo.textContent = item.icon;
-
-                const text = document.createElement("div");
-                text.className = "plugin-text";
-
-                const title = document.createElement("h4");
-                title.textContent = item.name;
-
-                const desc = document.createElement("p");
-                desc.textContent = item.desc;
-
-                text.appendChild(title);
-                text.appendChild(desc);
-                info.appendChild(logo);
-                info.appendChild(text);
-
-                const action = document.createElement("div");
-                action.className = "plugin-action";
-                action.textContent = index === 0 && !query ? "•••" : "+";
-
-                row.appendChild(info);
-                row.appendChild(action);
-                listEl.appendChild(row);
-            });
-        }
-
-        if (query) {
-            toggleBtn.classList.add("hidden");
-        } else {
-            toggleBtn.classList.remove("hidden");
-            toggleBtn.setAttribute("aria-expanded", String(showAll));
-            toggleBtn.textContent = showAll
-                ? "عرض أقل ⬆️"
-                : "عرض جميع الموصلات الـ 50 ⬇️";
-        }
+  <script>
+    function setLanguage(lang) {
+      const isAr = lang === 'ar';
+      document.documentElement.lang = isAr ? 'ar' : 'en';
+      document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+      document.getElementById('section-en').classList.toggle('hidden', isAr);
+      document.getElementById('section-ar').classList.toggle('hidden', !isAr);
+      document.getElementById('btnEn').classList.toggle('active', !isAr);
+      document.getElementById('btnAr').classList.toggle('active', isAr);
+      document.getElementById('pageHeaderTitle').textContent = isAr ? 'Plus AI — سياسة الخصوصية' : 'Plus AI — Privacy Policy';
+      document.getElementById('pageHeaderSub').textContent = isAr
+        ? 'إشعار الخصوصية العالمي وحماية البيانات وفق معايير GDPR'
+        : 'Global Privacy Notice, GDPR Compliance & User Data Protection';
+      document.getElementById('topTermsLink').textContent = isAr ? 'شروط الاستخدام' : 'Terms of Service';
+      document.getElementById('topHomeLink').textContent = isAr ? 'العودة إلى التطبيق' : 'Back to App';
+      document.getElementById('footerTermsLink').textContent = isAr ? 'شروط الاستخدام' : 'Terms of Service';
+      document.getElementById('footerHomeLink').textContent = isAr ? 'العودة إلى Plus AI' : 'Back to Plus AI';
     }
-
-    function filterPlugins() {
-        renderPlugins();
+    if ((window.location.pathname || '').startsWith('/ar')) {
+      setLanguage('ar');
     }
-
-    function toggleAll() {
-        showAll = !showAll;
-        renderPlugins();
-    }
-
-    renderPlugins();
-</script>
-
+  </script>
 </body>
 </html>

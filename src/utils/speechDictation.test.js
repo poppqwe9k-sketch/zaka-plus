@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { LANGUAGES } from '../i18n/translations.js';
 import {
   SPEECH_LOCALE_BY_LANG,
+  detectSpokenTextLanguage,
   extractSpeechTranscript,
   getSpeechRecognitionConstructor,
   mapSpeechErrorToKey,
   mergeDictatedText,
+  normalizeDetectedLangCode,
   resolveSpeechLocale
 } from './speechDictation.js';
 
@@ -19,7 +21,21 @@ test('maps every supported app language to a valid BCP-47 speech locale', () => 
   assert.equal(resolveSpeechLocale('ar'), 'ar-SA');
   assert.equal(resolveSpeechLocale('en'), 'en-US');
   assert.equal(resolveSpeechLocale('fil'), 'fil-PH');
-  assert.equal(resolveSpeechLocale(''), 'ar-SA');
+  assert.equal(resolveSpeechLocale(''), 'en-US');
+});
+
+test('detects spoken utterance languages accurately across scripts and low-resource languages', () => {
+  assert.equal(detectSpokenTextLanguage('مرحبا كيف حالك اليوم؟', 'en'), 'ar');
+  assert.equal(detectSpokenTextLanguage('नमस्ते आप कैसे हैं?', 'en'), 'hi');
+  assert.equal(detectSpokenTextLanguage('Habari za asubuhi rafiki', 'en'), 'sw');
+  assert.equal(detectSpokenTextLanguage('Merhaba nasılsınız teşekkürler', 'en'), 'tr');
+  assert.equal(detectSpokenTextLanguage('Hola, ¿cómo estás hoy?', 'en'), 'es');
+  assert.equal(detectSpokenTextLanguage('Bonjour, merci beaucoup', 'en'), 'fr');
+  assert.equal(detectSpokenTextLanguage('Hello, can you help me?', 'ar'), 'en');
+  assert.equal(detectSpokenTextLanguage('こんにちは', 'en'), 'ja');
+  assert.equal(detectSpokenTextLanguage('안녕하세요', 'en'), 'ko');
+  assert.equal(normalizeDetectedLangCode('sw-KE', 'en'), 'sw');
+  assert.equal(normalizeDetectedLangCode('hi_IN', 'en'), 'hi');
 });
 
 test('detects standard and webkit SpeechRecognition constructors safely', () => {

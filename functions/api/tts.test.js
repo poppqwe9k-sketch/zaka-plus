@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TTS_DIALOGUE_MODEL_ID,
+  TTS_FALLBACK_MODEL_ID,
   TTS_SINGLE_MODEL_ID,
   onRequestPost
 } from './tts.js';
@@ -251,3 +252,167 @@ test('POST /api/tts masks raw Google 429 RESOURCE_EXHAUSTED JSON behind friendly
   assert.equal(body.error.trim().startsWith('{'), false);
 });
 
+test('POST /api/tts fails over to gemini-2.5-flash-preview-tts in dialogueMode and strips speechMetadata', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const capturedCalls = [];
+  const sampleWav = encodeBytesToBase64(encodePcm16ToWavBytes(new Uint8Array([7, 0, 8, 0])));
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: 'البرمجة ممتعة وسريعة عند استخدام الأدوات الصحيحة.',
+      voiceName: 'Charon',
+      secondVoiceName: 'Kore',
+      dialogueMode: true,
+      langCode: 'ar'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyTtsFallbackKey12345678901234567' },
+    dialogueScriptFn: async () => 'Speaker1: أهلاً بكم.\nSpeaker2: اليوم نتحدث عن البرمجة.',
+    generateFn: async (params) => {
+      capturedCalls.push(params);
+      if (params.model === TTS_DIALOGUE_MODEL_ID) {
+        const err = new Error('Model not found');
+        err.status = 404;
+        throw err;
+      }
+      return {
+        candidates: [{
+          content: {
+            parts: [{ inlineData: { data: sampleWav, mimeType: 'audio/wav' } }]
+          }
+        }]
+      };
+    }
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.model, TTS_FALLBACK_MODEL_ID);
+  assert.equal(capturedCalls.length, 2);
+  assert.equal('speechMetadata' in capturedCalls[0].contents[0].parts[0], true);
+  assert.equal('speechMetadata' in capturedCalls[1].contents[0].parts[0], false);
+  assert.equal(
+    capturedCalls[1].config.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs[0].voiceConfig.prebuiltVoiceConfig.voiceName,
+    'Charon'
+  );
+});
+
+test('POST /api/tts falls back to unary generateContent when stream yields empty audio chunks', async () => {
+  const { resetKeyRotationForTests } = await import('../lib/geminiKeys.js');
+  resetKeyRotationForTests();
+
+  const sampleWav = encodeBytesToBase64(encodePcm16ToWavBytes(new Uint8Array([9, 0, 11, 0])));
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: 'اختبار الاسترجاع التلقائي من البث الفارغ.',
+      voiceName: 'Fenrir',
+      outputFormat: 'pcm'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: { GEMINI_API_KEY: 'AIzaSyTtsUnaryRecovery123456789012345' },
+    generateStreamFn: async () => (async function* () {
+      yield { candidates: [{ content: { parts: [] } }] };
+    })(),
+    generateFn: async () => ({
+      candidates: [{
+        content: {
+          parts: [{ inlineData: { data: sampleWav, mimeType: 'audio/wav' } }]
+        }
+      }]
+    })
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.voiceName, 'Fenrir');
+  assert.equal(body.mimeType, 'audio/L16;codec=pcm;rate=24000');
+});
+
+test('POST /api/tts falls back to Workers AI MeloTTS when Gemini TTS keys are unavailable', async () => {
+  const mp3Base64 = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x01]).toString('base64');
+  let calledModel = '';
+  let calledArgs = null;
+
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: 'Hello from Plus AI neural voice fallback.',
+      voiceName: 'Zephyr',
+      langCode: 'en'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {
+      AI: {
+        run: async (model, args) => {
+          calledModel = model;
+          calledArgs = args;
+          return { audio: mp3Base64 };
+        }
+      }
+    }
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.model, 'cf-melotts');
+  assert.equal(body.mimeType, 'audio/mp3');
+  assert.equal(body.audioBase64, mp3Base64);
+  assert.equal(calledModel, '@cf/myshell-ai/melotts');
+  assert.equal(calledArgs.lang, 'en');
+});
+
+test('POST /api/tts falls back to Workers AI Deepgram Aura when MeloTTS fails', async () => {
+  const rawBytes = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0x02]);
+  const calls = [];
+
+  const req = new Request('http://localhost:3000/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      text: 'Hola mundo desde el asistente.',
+      voiceName: 'Charon',
+      langCode: 'es-ES'
+    })
+  });
+
+  const res = await onRequestPost({
+    request: req,
+    env: {
+      AI: {
+        run: async (model, args) => {
+          calls.push({ model, args });
+          if (model === '@cf/myshell-ai/melotts') {
+            throw new Error('melotts temporary failure');
+          }
+          return rawBytes.buffer;
+        }
+      }
+    }
+  });
+
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.model, '@cf/deepgram/aura-2-es');
+  assert.equal(body.mimeType, 'audio/mp3');
+  assert.equal(body.audioBase64, Buffer.from(rawBytes).toString('base64'));
+  assert.deepEqual(calls.map((c) => c.model), ['@cf/myshell-ai/melotts', '@cf/deepgram/aura-2-es']);
+});

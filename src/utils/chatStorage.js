@@ -2,7 +2,18 @@ import { DEFAULT_MODEL_TIER, normalizeModelTier } from '../shared/modelTiers.js'
 import { isSupportedLanguage } from '../i18n/translations.js';
 import { sanitizeAgentTask } from '../shared/agentMode.js';
 import { sanitizeVideoTask } from '../shared/videoGeneration.js';
+import { sanitizePhoneControlTask } from '../shared/phoneControl.js';
 import { sanitizeMapMetaForStorage } from './mapsHelpers.js';
+import { detectBrowserLanguage, parseLocaleFromPathname } from '../shared/seoLocales.js';
+import {
+  DEFAULT_TTS_VOICE,
+  loadSavedSecondTtsVoice,
+  loadSavedTtsVoice,
+  normalizeTtsVoiceId,
+  pickDistinctSecondVoice,
+  saveSecondTtsVoice,
+  saveTtsVoice
+} from './audioWav.js';
 
 export const LEGACY_STORAGE_KEY = 'zaka-plus-chat-v5';
 export const STORAGE_KEY = 'zaka-plus-chat-v6';
@@ -55,22 +66,42 @@ export function filterChatsByTitle(chats = [], query = '') {
   return chats.filter((chat) => normalizeSearchText(chat?.title || '').includes(normalizedQuery));
 }
 
-export function getDefaultSettings(lang = 'ar') {
+export function detectInitialLanguage() {
+  if (typeof window !== 'undefined' && window.location?.pathname) {
+    const parsed = parseLocaleFromPathname(window.location.pathname);
+    if (parsed.hasLocalePrefix && parsed.langCode && isSupportedLanguage(parsed.langCode)) {
+      return parsed.langCode;
+    }
+  }
+  const detected = detectBrowserLanguage(typeof navigator !== 'undefined' ? navigator : null, 'en');
+  return isSupportedLanguage(detected) ? detected : 'en';
+}
+
+export function getDefaultSettings(lang = detectInitialLanguage()) {
+  const fallbackLang = detectInitialLanguage();
   return {
-    lang: isSupportedLanguage(lang) ? lang : 'ar',
+    lang: isSupportedLanguage(lang) ? lang : fallbackLang,
     darkMode: true,
     deepThinking: false,
     smartCode: false,
     bugFixer: false,
     websiteBuilder: false,
     agentMode: false,
+    phoneControl: false,
     selectedModel: DEFAULT_MODEL_TIER,
-    systemInstruction: ''
+    systemInstruction: '',
+    ttsVoice: DEFAULT_TTS_VOICE,
+    ttsSecondVoice: pickDistinctSecondVoice(DEFAULT_TTS_VOICE)
   };
 }
 
 export function normalizeSettings(rawSettings = {}) {
   const defaults = getDefaultSettings(rawSettings?.lang);
+  const ttsVoice = normalizeTtsVoiceId(rawSettings?.ttsVoice, defaults.ttsVoice);
+  const candidateSecond = normalizeTtsVoiceId(rawSettings?.ttsSecondVoice, pickDistinctSecondVoice(ttsVoice));
+  const ttsSecondVoice = candidateSecond === ttsVoice
+    ? pickDistinctSecondVoice(ttsVoice)
+    : candidateSecond;
   return {
     lang: isSupportedLanguage(rawSettings?.lang) ? rawSettings.lang : defaults.lang,
     darkMode: typeof rawSettings?.darkMode === 'boolean' ? rawSettings.darkMode : defaults.darkMode,
@@ -79,10 +110,13 @@ export function normalizeSettings(rawSettings = {}) {
     bugFixer: Boolean(rawSettings?.bugFixer),
     websiteBuilder: Boolean(rawSettings?.websiteBuilder),
     agentMode: Boolean(rawSettings?.agentMode),
+    phoneControl: Boolean(rawSettings?.phoneControl),
     selectedModel: normalizeModelTier(rawSettings?.selectedModel),
     systemInstruction: typeof rawSettings?.systemInstruction === 'string'
       ? rawSettings.systemInstruction
-      : ''
+      : '',
+    ttsVoice,
+    ttsSecondVoice
   };
 }
 
@@ -107,7 +141,7 @@ export function normalizeChatRecord(chat) {
 
   return {
     id: chat.id,
-    title: typeof chat.title === 'string' && chat.title.trim() ? chat.title.trim() : 'محادثة جديدة',
+    title: typeof chat.title === 'string' && chat.title.trim() ? chat.title.trim() : 'New chat',
     messages,
     createdAt,
     updatedAt
@@ -140,6 +174,9 @@ function mergeAttachmentArrays(remoteMessages = [], localMessages = []) {
     }
     if (!nextMsg.videoTask && localMatch.videoTask) {
       nextMsg = { ...nextMsg, videoTask: localMatch.videoTask };
+    }
+    if (!nextMsg.phoneControlTask && localMatch.phoneControlTask) {
+      nextMsg = { ...nextMsg, phoneControlTask: localMatch.phoneControlTask };
     }
     if (!Array.isArray(nextMsg.attachments) || !Array.isArray(localMatch.attachments)) {
       return nextMsg;
@@ -274,6 +311,11 @@ function sanitizeMessageForFirestore(msg) {
     clean.videoTask = safeVideoTask;
   }
 
+  const safePhoneControlTask = sanitizePhoneControlTask(msg.phoneControlTask, { forFirestore: true });
+  if (safePhoneControlTask) {
+    clean.phoneControlTask = safePhoneControlTask;
+  }
+
   return clean;
 }
 
@@ -294,7 +336,7 @@ export function prepareChatForFirestore(chat, uid) {
     : now;
   const title = typeof chat.title === 'string' && chat.title.trim()
     ? chat.title.trim().slice(0, 120)
-    : 'محادثة جديدة';
+    : 'New chat';
   const rawMessages = Array.isArray(chat.messages) ? chat.messages.slice(-MAX_FIRESTORE_MESSAGES) : [];
   const messages = rawMessages.map(sanitizeMessageForFirestore).filter(Boolean);
 
@@ -309,16 +351,35 @@ export function prepareChatForFirestore(chat, uid) {
 }
 
 export function readAppSettings() {
+  let urlLangOverride = null;
+  if (typeof window !== 'undefined' && window.location?.pathname) {
+    const parsedPath = parseLocaleFromPathname(window.location.pathname);
+    if (parsedPath.hasLocalePrefix && parsedPath.langCode && isSupportedLanguage(parsedPath.langCode)) {
+      urlLangOverride = parsedPath.langCode;
+    }
+  }
+
   try {
+    const savedVoice = loadSavedTtsVoice();
+    const savedSecondVoice = loadSavedSecondTtsVoice(savedVoice);
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (raw) {
-      return normalizeSettings(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      return normalizeSettings({
+        ...parsed,
+        ttsVoice: savedVoice || parsed?.ttsVoice,
+        ttsSecondVoice: savedSecondVoice || parsed?.ttsSecondVoice,
+        ...(urlLangOverride ? { lang: urlLangOverride } : {})
+      });
     }
     const v1Raw = localStorage.getItem(LEGACY_SETTINGS_STORAGE_KEY);
     if (v1Raw) {
       const v1Parsed = JSON.parse(v1Raw);
       const migrated = normalizeSettings({
         ...v1Parsed,
+        ttsVoice: savedVoice || v1Parsed?.ttsVoice,
+        ttsSecondVoice: savedSecondVoice || v1Parsed?.ttsSecondVoice,
+        ...(urlLangOverride ? { lang: urlLangOverride } : {}),
         selectedModel: DEFAULT_MODEL_TIER
       });
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(migrated));
@@ -329,6 +390,9 @@ export function readAppSettings() {
       const legacyParsed = JSON.parse(legacyRaw);
       const migrated = normalizeSettings({
         ...legacyParsed?.settings,
+        ttsVoice: savedVoice || legacyParsed?.settings?.ttsVoice,
+        ttsSecondVoice: savedSecondVoice || legacyParsed?.settings?.ttsSecondVoice,
+        ...(urlLangOverride ? { lang: urlLangOverride } : {}),
         selectedModel: DEFAULT_MODEL_TIER
       });
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(migrated));
@@ -337,13 +401,22 @@ export function readAppSettings() {
   } catch {
     // Ignore storage read errors.
   }
-  return getDefaultSettings();
+  const defaults = getDefaultSettings(urlLangOverride || detectInitialLanguage());
+  const savedVoice = loadSavedTtsVoice();
+  const savedSecondVoice = loadSavedSecondTtsVoice(savedVoice);
+  return normalizeSettings({
+    ...defaults,
+    ttsVoice: savedVoice,
+    ttsSecondVoice: savedSecondVoice
+  });
 }
 
 export function writeAppSettings(settings) {
   const normalized = normalizeSettings(settings);
   try {
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
+    saveTtsVoice(normalized.ttsVoice);
+    saveSecondTtsVoice(normalized.ttsSecondVoice);
   } catch {
     // Ignore quota errors.
   }

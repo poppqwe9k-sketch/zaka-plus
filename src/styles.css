@@ -24,3 +24,54 @@ button { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+.error-boundary-shell {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f7f8fa;
+  color: #20232a;
+  font-family: 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+}
+
+.error-boundary-card {
+  max-width: 460px;
+  width: 100%;
+  padding: 24px;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1px solid #e6e8ed;
+  box-shadow: 0 14px 40px #00000012;
+  text-align: center;
+}
+
+.error-boundary-logo {
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+
+.error-boundary-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.error-boundary-text {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: #646b77;
+  line-height: 1.6;
+}
+
+.error-boundary-btn {
+  min-height: 42px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 12px;
+  background: #20232a;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+

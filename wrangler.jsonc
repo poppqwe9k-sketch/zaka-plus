@@ -11,10 +11,28 @@
       "binding": "AI"
     }
   },
+  "vars": {
+    "REQUIRE_TURNSTILE": "false"
+  },
+  // Create KV with `wrangler kv namespace create RATE_KV`, then uncomment:
+  // "kv_namespaces": [
+  //   { "binding": "RATE_KV", "id": "<YOUR_RATE_KV_ID>" }
+  // ],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": [
+      "/api/*",
+      "/*",
+      "!/assets/*",
+      "!/pwa-*",
+      "!/favicon*",
+      "!/apple-touch-icon.png",
+      "!/logo.png",
+      "!/manifest.json",
+      "!/robots.txt",
+      "!/sitemap.xml"
+    ]
   }
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   sendEmailVerification,
@@ -55,8 +55,13 @@ export default function AuthModal({
   const [infoMsg, setInfoMsg] = useState('');
   const [unauthorizedDomain, setUnauthorizedDomain] = useState('');
   const [domainCopied, setDomainCopied] = useState(false);
+  const copyDomainTimerRef = useRef(null);
 
   useEffect(() => {
+    if (copyDomainTimerRef.current) {
+      window.clearTimeout(copyDomainTimerRef.current);
+      copyDomainTimerRef.current = null;
+    }
     if (open) {
       setMode(initialMode);
       setErrorMsg(promptMessage || '');
@@ -74,6 +79,12 @@ export default function AuthModal({
       setDomainCopied(false);
       setSubmitting(false);
     }
+    return () => {
+      if (copyDomainTimerRef.current) {
+        window.clearTimeout(copyDomainTimerRef.current);
+        copyDomainTimerRef.current = null;
+      }
+    };
   }, [open, initialMode, promptMessage]);
 
   if (!open) return null;
@@ -101,7 +112,13 @@ export default function AuthModal({
     try {
       await navigator.clipboard.writeText(unauthorizedDomain);
       setDomainCopied(true);
-      window.setTimeout(() => setDomainCopied(false), 2000);
+      if (copyDomainTimerRef.current) {
+        window.clearTimeout(copyDomainTimerRef.current);
+      }
+      copyDomainTimerRef.current = window.setTimeout(() => {
+        setDomainCopied(false);
+        copyDomainTimerRef.current = null;
+      }, 2000);
     } catch {
       // Ignore clipboard failures.
     }

@@ -1,8 +1,9 @@
-const CACHE_NAME = 'zaka-plus-v28';
+const CACHE_NAME = 'zaka-plus-v29';
 const APP_CACHE_PREFIX = 'zaka-plus-';
 const APP_SHELL = [
-  '/manifest.json?v=5',
+  '/manifest.json?v=6',
   '/privacy.html',
+  '/terms.html',
   '/logo.png?v=6',
   '/pwa-192x192.png?v=5',
   '/pwa-512x512.png?v=5',
@@ -29,6 +30,18 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function resolveNavigationCacheTarget(pathname) {
+  const parts = pathname.split('/').filter(Boolean);
+  const tail = parts.length > 0 ? parts[parts.length - 1].toLowerCase() : '';
+  if (tail === 'privacy' || tail === 'privacy-policy' || tail === 'privacy.html') {
+    return '/privacy.html';
+  }
+  if (tail === 'terms' || tail === 'terms-of-service' || tail === 'terms.html') {
+    return '/terms.html';
+  }
+  return '/index.html';
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
@@ -45,8 +58,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate') {
-    const isPrivacyRoute = url.pathname === '/privacy.html' || url.pathname === '/privacy' || url.pathname === '/privacy-policy';
-    const cacheTarget = isPrivacyRoute ? '/privacy.html' : '/index.html';
+    const cacheTarget = resolveNavigationCacheTarget(url.pathname);
     event.respondWith(
       fetch(new Request(request, { cache: 'no-store' })).then((response) => {
         const contentType = response.headers.get('content-type') || '';

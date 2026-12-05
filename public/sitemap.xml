@@ -1,14 +1,140 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://zaka-plus-web.poppqwe9k.workers.dev/</loc>
-    <lastmod>2026-12-02</lastmod>
+    <lastmod>2026-12-04</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://zaka-plus-web.poppqwe9k.workers.dev/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://zaka-plus-web.poppqwe9k.workers.dev/en" />
+    <xhtml:link rel="alternate" hreflang="ar" href="https://zaka-plus-web.poppqwe9k.workers.dev/ar" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://zaka-plus-web.poppqwe9k.workers.dev/es" />
+    <xhtml:link rel="alternate" hreflang="fr" href="https://zaka-plus-web.poppqwe9k.workers.dev/fr" />
+    <xhtml:link rel="alternate" hreflang="de" href="https://zaka-plus-web.poppqwe9k.workers.dev/de" />
+    <xhtml:link rel="alternate" hreflang="tr" href="https://zaka-plus-web.poppqwe9k.workers.dev/tr" />
+    <xhtml:link rel="alternate" hreflang="hi" href="https://zaka-plus-web.poppqwe9k.workers.dev/hi" />
+    <xhtml:link rel="alternate" hreflang="sw" href="https://zaka-plus-web.poppqwe9k.workers.dev/sw" />
+    <xhtml:link rel="alternate" hreflang="pt" href="https://zaka-plus-web.poppqwe9k.workers.dev/pt" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://zaka-plus-web.poppqwe9k.workers.dev/ru" />
+    <xhtml:link rel="alternate" hreflang="zh" href="https://zaka-plus-web.poppqwe9k.workers.dev/zh" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://zaka-plus-web.poppqwe9k.workers.dev/ja" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://zaka-plus-web.poppqwe9k.workers.dev/ko" />
+    <xhtml:link rel="alternate" hreflang="it" href="https://zaka-plus-web.poppqwe9k.workers.dev/it" />
+    <xhtml:link rel="alternate" hreflang="id" href="https://zaka-plus-web.poppqwe9k.workers.dev/id" />
+    <xhtml:link rel="alternate" hreflang="ur" href="https://zaka-plus-web.poppqwe9k.workers.dev/ur" />
+    <xhtml:link rel="alternate" hreflang="fa" href="https://zaka-plus-web.poppqwe9k.workers.dev/fa" />
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/en</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/ar</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/es</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/fr</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/de</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/tr</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/hi</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/sw</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/pt</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/ru</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/zh</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/ja</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/ko</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/it</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/id</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/ur</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/fa</loc>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://zaka-plus-web.poppqwe9k.workers.dev/privacy.html</loc>
-    <lastmod>2026-12-02</lastmod>
+    <lastmod>2026-12-04</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://zaka-plus-web.poppqwe9k.workers.dev/terms.html</loc>
+    <lastmod>2026-12-04</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>

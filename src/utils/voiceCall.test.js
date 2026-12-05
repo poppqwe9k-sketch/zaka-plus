@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildVoiceSystemInstruction,
+  classifyVoiceMicError,
+  computeRmsEnergy,
   extractAudioBase64Payload,
   formatCallDuration,
-  prepareTextForSpeech
+  pickPreferredRecorderMimeType,
+  prepareTextForSpeech,
+  shouldFallbackFromSpeechRecognition
 } from './voiceCall.js';
 
 test('formatCallDuration formats elapsed seconds cleanly as MM:SS', () => {
@@ -21,14 +25,15 @@ test('prepareTextForSpeech strips markdown, code blocks, and URLs cleanly', () =
   assert.equal(cleaned, 'مرحباً! هذا مثال مع code و رابط و');
 });
 
-test('buildVoiceSystemInstruction appends conversational voice rules for Arabic and English', () => {
+test('buildVoiceSystemInstruction appends conversational voice rules with auto language matching', () => {
   const arPrompt = buildVoiceSystemInstruction('تحدث بلطف', 'ar');
   assert.match(arPrompt, /تحدث بلطف/);
   assert.match(arPrompt, /مكالمة صوتية مباشرة/);
 
-  const enPrompt = buildVoiceSystemInstruction('', 'en');
-  assert.match(enPrompt, /live voice call/i);
-  assert.match(enPrompt, /without markdown/i);
+  const swPrompt = buildVoiceSystemInstruction('', 'sw');
+  assert.match(swPrompt, /live voice call/i);
+  assert.match(swPrompt, /without markdown/i);
+  assert.match(swPrompt, /"sw"/);
 });
 
 test('extractAudioBase64Payload parses valid data URLs with codecs and rejects invalid inputs', () => {
@@ -40,3 +45,25 @@ test('extractAudioBase64Payload parses valid data URLs with codecs and rejects i
   assert.equal(extractAudioBase64Payload('data:image/png;base64,AAAA'), null);
   assert.equal(extractAudioBase64Payload('not-a-data-url'), null);
 });
+
+test('pickPreferredRecorderMimeType, computeRmsEnergy, and mic fallback helpers behave deterministically', () => {
+  assert.equal(
+    pickPreferredRecorderMimeType((m) => m === 'audio/mp4'),
+    'audio/mp4'
+  );
+  assert.equal(pickPreferredRecorderMimeType(() => false), '');
+
+  const silence = new Uint8Array([128, 128, 128, 128]);
+  assert.equal(computeRmsEnergy(silence), 0);
+  const loud = new Uint8Array([255, 1, 255, 1]);
+  assert.ok(computeRmsEnergy(loud) > 0.9);
+
+  assert.equal(shouldFallbackFromSpeechRecognition('service-not-allowed'), true);
+  assert.equal(shouldFallbackFromSpeechRecognition('not-allowed'), true);
+  assert.equal(shouldFallbackFromSpeechRecognition('no-speech'), false);
+
+  assert.equal(classifyVoiceMicError({ name: 'NotAllowedError' }, true), 'permission-denied');
+  assert.equal(classifyVoiceMicError({ name: 'NotFoundError' }, true), 'not-found');
+  assert.equal(classifyVoiceMicError({ name: 'NotAllowedError' }, false), 'insecure');
+});
+

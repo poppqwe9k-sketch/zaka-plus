@@ -1,4 +1,4 @@
-/* Capacity and quota exhaustion notices */
+/* Capacity and quota notices */
 .global-quota-notice,
 .credits-exhausted-notice {
   margin: 0 0 10px;

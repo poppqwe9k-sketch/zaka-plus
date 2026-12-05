@@ -9,12 +9,127 @@ export const TTS_PRESET_VOICES = [
 export const DEFAULT_TTS_VOICE = 'Kore';
 export const DEFAULT_SECOND_TTS_VOICE = 'Puck';
 export const DEFAULT_TTS_SAMPLE_RATE = 24000;
+export const TTS_VOICE_STORAGE_KEY = 'plus-ai-tts-voice-v1';
+export const TTS_SECOND_VOICE_STORAGE_KEY = 'plus-ai-tts-second-voice-v1';
+export const TTS_VOICE_CHANGE_EVENT = 'plus-ai-tts-voice-change';
+const APP_SETTINGS_KEY_REF = 'plus-ai-settings-v2';
+const ALLOWED_TTS_VOICE_IDS = new Set(TTS_PRESET_VOICES.map((voice) => voice.id));
+
+export function isValidTtsVoice(voiceId) {
+  return typeof voiceId === 'string' && ALLOWED_TTS_VOICE_IDS.has(voiceId);
+}
+
+export function normalizeTtsVoiceId(voiceId, fallback = DEFAULT_TTS_VOICE) {
+  if (isValidTtsVoice(voiceId)) return voiceId;
+  return isValidTtsVoice(fallback) ? fallback : DEFAULT_TTS_VOICE;
+}
 
 export function pickDistinctSecondVoice(primaryVoice = DEFAULT_TTS_VOICE) {
   if (primaryVoice === DEFAULT_SECOND_TTS_VOICE) {
     return DEFAULT_TTS_VOICE;
   }
   return DEFAULT_SECOND_TTS_VOICE;
+}
+
+function getSafeStorage(storage) {
+  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
+    return storage;
+  }
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+      return localStorage;
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+  return null;
+}
+
+function syncVoiceIntoAppSettings(targetStorage, patch) {
+  if (!targetStorage || !patch) return;
+  try {
+    const rawSettings = targetStorage.getItem(APP_SETTINGS_KEY_REF);
+    if (!rawSettings) return;
+    const parsed = JSON.parse(rawSettings);
+    if (!parsed || typeof parsed !== 'object') return;
+    targetStorage.setItem(APP_SETTINGS_KEY_REF, JSON.stringify({ ...parsed, ...patch }));
+  } catch {
+    // Ignore settings sync errors.
+  }
+}
+
+export function loadSavedTtsVoice(storage = null) {
+  const targetStorage = getSafeStorage(storage);
+  if (!targetStorage) return DEFAULT_TTS_VOICE;
+  try {
+    const stored = targetStorage.getItem(TTS_VOICE_STORAGE_KEY);
+    if (isValidTtsVoice(stored)) {
+      return stored;
+    }
+    const rawSettings = targetStorage.getItem(APP_SETTINGS_KEY_REF);
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings);
+      if (isValidTtsVoice(parsed?.ttsVoice)) {
+        targetStorage.setItem(TTS_VOICE_STORAGE_KEY, parsed.ttsVoice);
+        return parsed.ttsVoice;
+      }
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return DEFAULT_TTS_VOICE;
+}
+
+export function saveTtsVoice(voiceId, storage = null) {
+  const normalized = normalizeTtsVoiceId(voiceId, DEFAULT_TTS_VOICE);
+  const targetStorage = getSafeStorage(storage);
+  if (targetStorage) {
+    try {
+      targetStorage.setItem(TTS_VOICE_STORAGE_KEY, normalized);
+      syncVoiceIntoAppSettings(targetStorage, { ttsVoice: normalized });
+    } catch {
+      // Ignore storage write errors.
+    }
+  }
+  return normalized;
+}
+
+export function loadSavedSecondTtsVoice(primaryVoice = DEFAULT_TTS_VOICE, storage = null) {
+  const safePrimary = normalizeTtsVoiceId(primaryVoice, DEFAULT_TTS_VOICE);
+  const targetStorage = getSafeStorage(storage);
+  if (targetStorage) {
+    try {
+      const stored = targetStorage.getItem(TTS_SECOND_VOICE_STORAGE_KEY);
+      if (isValidTtsVoice(stored) && stored !== safePrimary) {
+        return stored;
+      }
+      const rawSettings = targetStorage.getItem(APP_SETTINGS_KEY_REF);
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        if (isValidTtsVoice(parsed?.ttsSecondVoice) && parsed.ttsSecondVoice !== safePrimary) {
+          targetStorage.setItem(TTS_SECOND_VOICE_STORAGE_KEY, parsed.ttsSecondVoice);
+          return parsed.ttsSecondVoice;
+        }
+      }
+    } catch {
+      // Ignore storage read errors.
+    }
+  }
+  return pickDistinctSecondVoice(safePrimary);
+}
+
+export function saveSecondTtsVoice(voiceId, storage = null) {
+  const normalized = normalizeTtsVoiceId(voiceId, DEFAULT_SECOND_TTS_VOICE);
+  const targetStorage = getSafeStorage(storage);
+  if (targetStorage) {
+    try {
+      targetStorage.setItem(TTS_SECOND_VOICE_STORAGE_KEY, normalized);
+      syncVoiceIntoAppSettings(targetStorage, { ttsSecondVoice: normalized });
+    } catch {
+      // Ignore storage write errors.
+    }
+  }
+  return normalized;
 }
 
 export function parseSampleRateFromMimeType(mimeType = '', fallbackRate = DEFAULT_TTS_SAMPLE_RATE) {
@@ -125,6 +240,26 @@ export function convertAudioPayloadToWavBlob(audioBase64, mimeType = '', options
   if (decoded.length === 0) {
     throw new Error('Empty audio payload');
   }
+  const normalizedMime = typeof mimeType === 'string' ? mimeType.trim().toLowerCase() : '';
+  const isEncodedNonWav = (
+    normalizedMime.startsWith('audio/mp3')
+    || normalizedMime.startsWith('audio/mpeg')
+    || normalizedMime.startsWith('audio/ogg')
+    || normalizedMime.startsWith('audio/webm')
+    || normalizedMime.startsWith('audio/aac')
+  );
+  if (isEncodedNonWav) {
+    const cleanType = normalizedMime.split(';')[0] || 'audio/mpeg';
+    return {
+      blob: new Blob([decoded], { type: cleanType }),
+      wavBytes: decoded,
+      sampleRate: options.sampleRate || DEFAULT_TTS_SAMPLE_RATE,
+      durationSeconds: 0,
+      wasRawPcm: false,
+      mimeType: cleanType
+    };
+  }
+
   const sampleRate = options.sampleRate || parseSampleRateFromMimeType(mimeType, DEFAULT_TTS_SAMPLE_RATE);
   const channels = options.channels || 1;
   const bitsPerSample = options.bitsPerSample || 16;
@@ -143,7 +278,8 @@ export function convertAudioPayloadToWavBlob(audioBase64, mimeType = '', options
     wavBytes,
     sampleRate,
     durationSeconds,
-    wasRawPcm: !alreadyWav
+    wasRawPcm: !alreadyWav,
+    mimeType: 'audio/wav'
   };
 }
 

@@ -156,3 +156,19 @@ test('getPrioritizedVideoApiKeys isolates explicit env from process.env and hono
   }
 });
 
+test('GET /api/video masks raw Google JSON technical errors from failed interactions', async () => {
+  const req = new Request('http://localhost/api/video?id=vid_fail_01', { method: 'GET' });
+  const res = await handleVideo(req, {}, {
+    getInteractionFn: async () => ({
+      id: 'vid_fail_01',
+      status: 'failed',
+      error: '{"error":{"code":500,"message":"Internal error on generativelanguage.googleapis.com"}}'
+    })
+  });
+  assert.equal(res.status, 200);
+  const payload = await res.json();
+  assert.equal(payload.ok, false);
+  assert.doesNotMatch(payload.error, /googleapis\.com|generativelanguage|\{"error"/i);
+});
+
+

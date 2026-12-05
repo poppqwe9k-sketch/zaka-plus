@@ -64,8 +64,25 @@ test('renders "حظر مستخدمين" button with registered Firestore users c
 
   assert.match(closedMarkup, /data-testid="admin-ban-users-button"/);
   assert.match(closedMarkup, /حظر مستخدمين/);
-  assert.match(closedMarkup, /\(3\)/);
+  assert.match(closedMarkup, /data-testid="admin-ban-users-count"[^>]*>\([٣3]\)</);
   assert.doesNotMatch(closedMarkup, /data-testid="admin-ban-users-panel"/);
+
+  const enMarkup = renderToStaticMarkup(
+    <AdminPanelModal
+      open
+      onClose={() => {}}
+      dailyQuota={null}
+      usersList={sampleUsers}
+      analytics={{ totalVisits: 20, registeredUsersCount: 3 }}
+      onUpdateUserSubscription={() => {}}
+      onToggleUserBan={() => {}}
+      currentUserUid="uid_admin_1"
+      initialBanUsersOpen={false}
+      langCode="en"
+      t={getTranslation('en')}
+    />
+  );
+  assert.match(enMarkup, /data-testid="admin-ban-users-count"[^>]*>\(3\)</);
 
   const openMarkup = renderToStaticMarkup(
     <AdminPanelModal

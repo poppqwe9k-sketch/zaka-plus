@@ -255,9 +255,6 @@ export function buildWebsitePreviewSrcDoc(files = []) {
     if (!href || href.charAt(0) === '#') return;
     if (/^(mailto:|tel:|https?:\\/\\/)/i.test(href)) {
       ev.preventDefault();
-      if (/^https?:\\/\\//i.test(href)) {
-        window.open(href, '_blank', 'noopener,noreferrer');
-      }
       return;
     }
     var normalized = href.replace(/^\\.\\//, '').replace(/^\\//, '').split('#')[0].split('?')[0].toLowerCase();

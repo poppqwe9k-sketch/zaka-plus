@@ -14,7 +14,8 @@ test('selectComposerToolState toggles specialty modes exclusively while preservi
     bugFixer: false,
     websiteBuilder: false,
     agentMode: false,
-    videoMode: false
+    videoMode: false,
+    phoneControl: false
   };
 
   state = selectComposerToolState(state, 'deepThinking');
@@ -45,8 +46,13 @@ test('selectComposerToolState toggles specialty modes exclusively while preservi
   assert.equal(state.videoMode, true);
   assert.equal(state.imageMode, false);
 
-  state = selectComposerToolState(state, 'videoMode');
+  state = selectComposerToolState(state, 'phoneControl');
+  assert.equal(state.phoneControl, true);
   assert.equal(state.videoMode, false);
+  assert.equal(state.deepThinking, true);
+
+  state = selectComposerToolState(state, 'phoneControl');
+  assert.equal(state.phoneControl, false);
   assert.equal(state.deepThinking, true);
 });
 

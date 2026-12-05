@@ -284,6 +284,7 @@
   font-size: 13px;
   line-height: 1.55;
   color: var(--text);
+  unicode-bidi: plaintext;
 }
 
 .voice-caption-live {
@@ -295,8 +296,35 @@
   color: #93c5fd;
 }
 
+.voice-caption-error-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
 .voice-caption-error {
   color: #fca5a5 !important;
+}
+
+.chat-app:not(.chat-dark) .voice-caption-error {
+  color: #dc2626 !important;
+}
+
+.voice-retry-mic-btn {
+  padding: 6px 14px;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voice-retry-mic-btn:hover {
+  background: #1d4ed8;
 }
 
 @media (max-width: 600px) {

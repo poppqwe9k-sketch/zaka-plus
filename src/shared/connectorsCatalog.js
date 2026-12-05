@@ -121,7 +121,7 @@ export function resolveConnectorsCopy(langCode = 'ar') {
   const isArabic = langCode === 'ar';
   return {
     entryTitle: isArabic ? 'المكونات الإضافية والموصلات' : 'Plugins & Connectors',
-    entrySub: isArabic ? 'ربط Telegram و Google و 50 أداة ذكية' : 'Connect Telegram, Google & 50 smart tools',
+    entrySub: isArabic ? 'ربط جميع المنصات الـ 50 والأدوات الذكية' : 'Connect all 50 platforms & smart tools',
     activeBadge: (count) => (isArabic ? `${count} مفعّلة` : `${count} active`),
     screenTitle: isArabic ? 'المكونات الإضافية' : 'Plugins & Connectors',
     backAria: isArabic ? 'العودة إلى الإعدادات' : 'Back to settings',

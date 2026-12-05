@@ -63,7 +63,8 @@ test('returns full localized UI copy for all 40 languages', () => {
     'send',
     'downloadImage',
     'settingsTitle',
-    'languageLabel'
+    'languageLabel',
+    'phoneControlMode'
   ];
 
   for (const lang of LANGUAGES) {

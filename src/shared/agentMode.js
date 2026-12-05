@@ -3,8 +3,22 @@ export const AGENT_MAX_STEPS = 8;
 export const AGENT_TOOL_NAMES = Object.freeze([
   'web_search',
   'read_url',
+  'code_execution',
+  'phone_deep_link',
   'calculator',
   'create_text_file'
+]);
+
+const ALLOWED_DEEP_LINK_PROTOCOLS = new Set([
+  'https:',
+  'http:',
+  'tel:',
+  'sms:',
+  'mailto:',
+  'geo:',
+  'tg:',
+  'whatsapp:',
+  'intent:'
 ]);
 
 const SAFE_TEXT_FILE_EXTENSIONS = new Set([
@@ -30,34 +44,73 @@ const MIME_BY_EXTENSION = {
 };
 
 export function getAgentToolMeta(toolName, lang = 'ar') {
-  const isArabic = lang !== 'en';
+  const isArabic = lang === 'ar';
   switch (toolName) {
     case 'web_search':
       return {
         id: 'web_search',
-        label: isArabic ? 'بحث الويب (Google Search)' : 'Web Search (Google Search)'
+        label: isArabic ? 'بحث الويب الحي (Google Search)' : 'Live Web Search (Google Search)',
+        runningLabel: isArabic ? 'جاري البحث في الإنترنت...' : 'Searching the web...',
+        completedLabel: isArabic ? 'تم البحث وجلب المصادر' : 'Search & sources analyzed'
       };
     case 'read_url':
       return {
         id: 'read_url',
-        label: isArabic ? 'قراءة محتوى رابط (URL Context)' : 'Read URL (URL Context)'
+        label: isArabic ? 'قراءة وتحليل الرابط (URL Context)' : 'Read URL (URL Context)',
+        runningLabel: isArabic ? 'جاري قراءة وتحليل الصفحة...' : 'Reading & analyzing URL...',
+        completedLabel: isArabic ? 'تم تحليل محتوى الرابط' : 'Page analyzed'
+      };
+    case 'code_execution':
+      return {
+        id: 'code_execution',
+        label: isArabic ? 'التنفيذ البرمجي (Python Code Execution)' : 'Code Execution (Python Runtime)',
+        runningLabel: isArabic ? 'جاري كتابة وتشغيل الكود...' : 'Writing & running code...',
+        completedLabel: isArabic ? 'تم تشغيل الكود والتحقق من النتائج' : 'Code executed successfully'
+      };
+    case 'phone_deep_link':
+      return {
+        id: 'phone_deep_link',
+        label: isArabic ? 'أوامر الهاتف والروابط المباشرة (Deep Links)' : 'Phone Commands & Deep Links',
+        runningLabel: isArabic ? 'جاري تجهيز رابط وأمر الهاتف...' : 'Preparing phone deep link...',
+        completedLabel: isArabic ? 'تم توليد الرابط المباشر بنجاح' : 'Deep link & intent ready'
       };
     case 'calculator':
       return {
         id: 'calculator',
-        label: isArabic ? 'حاسبة' : 'Calculator'
+        label: isArabic ? 'حاسبة دقيقة' : 'Calculator',
+        runningLabel: isArabic ? 'جاري الحساب...' : 'Calculating...',
+        completedLabel: isArabic ? 'تم الحساب بدقة' : 'Calculated'
       };
     case 'create_text_file':
       return {
         id: 'create_text_file',
-        label: isArabic ? 'إنشاء ملف نصي' : 'Create Text File'
+        label: isArabic ? 'إنشاء ملف قابل للتنزيل' : 'Create Downloadable File',
+        runningLabel: isArabic ? 'جاري إنشاء الملف...' : 'Creating file...',
+        completedLabel: isArabic ? 'تم إنشاء الملف بنجاح' : 'File ready'
       };
     default:
       return {
         id: typeof toolName === 'string' ? toolName : 'tool',
-        label: typeof toolName === 'string' && toolName ? toolName : (isArabic ? 'أداة' : 'Tool')
+        label: typeof toolName === 'string' && toolName ? toolName : (isArabic ? 'أداة' : 'Tool'),
+        runningLabel: isArabic ? 'جاري التنفيذ...' : 'Executing...',
+        completedLabel: isArabic ? 'تم التحليل والتنفيذ' : 'Completed'
       };
   }
+}
+
+export function resolveAgentStepProgressLabel(toolName, status = 'running', lang = 'ar') {
+  const isArabic = lang === 'ar';
+  const meta = getAgentToolMeta(toolName, lang);
+  if (status === 'error') {
+    return isArabic ? 'تعذر إكمال هذه الخطوة' : 'Step failed';
+  }
+  if (status === 'stopped') {
+    return isArabic ? 'تم الإيقاف' : 'Stopped';
+  }
+  if (status === 'completed') {
+    return meta.completedLabel;
+  }
+  return meta.runningLabel;
 }
 
 function normalizeArabicDigitsAndOperators(raw) {
@@ -458,6 +511,197 @@ export function sanitizeAgentSources(rawSources, limit = 6) {
   return clean;
 }
 
+const KNOWN_APP_PACKAGES = Object.freeze({
+  whatsapp: { appName: 'WhatsApp', packageName: 'com.whatsapp', fallbackUrl: 'https://wa.me/' },
+  youtube: { appName: 'YouTube', packageName: 'com.google.android.youtube', fallbackUrl: 'https://www.youtube.com/' },
+  maps: { appName: 'Google Maps', packageName: 'com.google.android.apps.maps', fallbackUrl: 'https://www.google.com/maps' },
+  google_maps: { appName: 'Google Maps', packageName: 'com.google.android.apps.maps', fallbackUrl: 'https://www.google.com/maps' },
+  telegram: { appName: 'Telegram', packageName: 'org.telegram.messenger', fallbackUrl: 'https://t.me/' },
+  gmail: { appName: 'Gmail', packageName: 'com.google.android.gm', fallbackUrl: 'mailto:' },
+  phone: { appName: 'Phone', packageName: 'com.google.android.dialer', fallbackUrl: 'tel:' },
+  chrome: { appName: 'Chrome', packageName: 'com.android.chrome', fallbackUrl: 'https://www.google.com/' },
+  settings: { appName: 'Settings', packageName: 'com.android.settings', fallbackUrl: 'intent:#Intent;action=android.settings.SETTINGS;end' }
+});
+
+export function buildAgentPhoneDeepLink({
+  actionType = 'open_app',
+  target = '',
+  appName = '',
+  message = '',
+  query = '',
+  langCode = 'ar'
+} = {}) {
+  const isArabic = langCode === 'ar';
+  const kind = String(actionType || 'open_app').trim().toLowerCase();
+  const cleanTarget = typeof target === 'string' ? target.trim().slice(0, 180) : '';
+  const cleanMessage = typeof message === 'string' ? message.trim().slice(0, 500) : '';
+  const cleanQuery = typeof query === 'string' ? query.trim().slice(0, 220) : '';
+  const cleanApp = typeof appName === 'string' ? appName.trim().slice(0, 80) : '';
+
+  if (kind === 'whatsapp' || cleanApp.toLowerCase().includes('whatsapp') || cleanApp.includes('واتساب')) {
+    const digits = cleanTarget.replace(/[^\d]/g, '');
+    const params = cleanMessage ? `?text=${encodeURIComponent(cleanMessage)}` : '';
+    const uri = digits ? `https://wa.me/${digits}${params}` : `https://wa.me/${params}`;
+    return {
+      title: cleanTarget
+        ? (isArabic ? `مراسلة ${cleanTarget} عبر واتساب` : `WhatsApp ${cleanTarget}`)
+        : (isArabic ? 'فتح واتساب' : 'Open WhatsApp'),
+      appName: 'WhatsApp',
+      actionType: 'whatsapp',
+      uri,
+      packageName: 'com.whatsapp',
+      intentAction: 'android.intent.action.VIEW'
+    };
+  }
+
+  if (kind === 'call' || kind === 'dial') {
+    const phoneDigits = cleanTarget.replace(/[^\d+*#]/g, '') || cleanTarget;
+    return {
+      title: isArabic ? `اتصال هاتفي: ${cleanTarget || phoneDigits}` : `Call ${cleanTarget || phoneDigits}`,
+      appName: 'Phone',
+      actionType: 'call',
+      uri: `tel:${phoneDigits}`,
+      packageName: 'com.google.android.dialer',
+      intentAction: 'android.intent.action.DIAL'
+    };
+  }
+
+  if (kind === 'sms') {
+    const phoneDigits = cleanTarget.replace(/[^\d+*#]/g, '') || cleanTarget;
+    const bodyParam = cleanMessage ? `?body=${encodeURIComponent(cleanMessage)}` : '';
+    return {
+      title: isArabic ? `رسالة SMS إلى ${cleanTarget || phoneDigits}` : `SMS to ${cleanTarget || phoneDigits}`,
+      appName: 'Messages',
+      actionType: 'sms',
+      uri: `sms:${phoneDigits}${bodyParam}`,
+      packageName: 'com.android.mms',
+      intentAction: 'android.intent.action.SENDTO'
+    };
+  }
+
+  if (kind === 'youtube' || cleanApp.toLowerCase().includes('youtube') || cleanApp.includes('يوتيوب')) {
+    const search = cleanQuery || cleanTarget;
+    const uri = search
+      ? `https://www.youtube.com/results?search_query=${encodeURIComponent(search)}`
+      : 'https://www.youtube.com/';
+    return {
+      title: search
+        ? (isArabic ? `بحث في يوتيوب: ${search}` : `YouTube: ${search}`)
+        : (isArabic ? 'فتح يوتيوب' : 'Open YouTube'),
+      appName: 'YouTube',
+      actionType: 'youtube',
+      uri,
+      packageName: 'com.google.android.youtube',
+      intentAction: 'android.intent.action.VIEW'
+    };
+  }
+
+  if (kind === 'maps' || kind === 'google_maps' || cleanApp.toLowerCase().includes('map') || cleanApp.includes('خرائط')) {
+    const search = cleanQuery || cleanTarget;
+    const uri = search
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(search)}`
+      : 'https://www.google.com/maps';
+    return {
+      title: search
+        ? (isArabic ? `فتح في خرائط جوجل: ${search}` : `Google Maps: ${search}`)
+        : (isArabic ? 'فتح خرائط جوجل' : 'Open Google Maps'),
+      appName: 'Google Maps',
+      actionType: 'google_maps',
+      uri,
+      packageName: 'com.google.android.apps.maps',
+      intentAction: 'android.intent.action.VIEW'
+    };
+  }
+
+  if (kind === 'telegram' || cleanApp.toLowerCase().includes('tele') || cleanApp.includes('تلي')) {
+    const handle = cleanTarget.replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '');
+    const uri = handle
+      ? `https://t.me/${handle}`
+      : (cleanMessage ? `tg://msg?text=${encodeURIComponent(cleanMessage)}` : 'https://t.me/');
+    return {
+      title: cleanTarget
+        ? (isArabic ? `فتح تيليجرام: ${cleanTarget}` : `Telegram: ${cleanTarget}`)
+        : (isArabic ? 'فتح تيليجرام' : 'Open Telegram'),
+      appName: 'Telegram',
+      actionType: 'telegram',
+      uri,
+      packageName: 'org.telegram.messenger',
+      intentAction: 'android.intent.action.VIEW'
+    };
+  }
+
+  if (kind === 'email' || kind === 'gmail' || cleanApp.toLowerCase().includes('mail') || cleanApp.includes('جيميل')) {
+    const to = cleanTarget.includes('@') ? cleanTarget : '';
+    const params = [];
+    if (cleanQuery) params.push(`subject=${encodeURIComponent(cleanQuery)}`);
+    if (cleanMessage) params.push(`body=${encodeURIComponent(cleanMessage)}`);
+    const querySuffix = params.length ? `?${params.join('&')}` : '';
+    return {
+      title: to
+        ? (isArabic ? `إرسال بريد إلى ${to}` : `Email ${to}`)
+        : (isArabic ? 'إنشاء رسالة بريد' : 'Compose Email'),
+      appName: 'Gmail',
+      actionType: 'email',
+      uri: `mailto:${to}${querySuffix}`,
+      packageName: 'com.google.android.gm',
+      intentAction: 'android.intent.action.SENDTO'
+    };
+  }
+
+  const normalizedKey = cleanApp.toLowerCase().replace(/\s+/g, '_');
+  const known = KNOWN_APP_PACKAGES[normalizedKey] || KNOWN_APP_PACKAGES[kind];
+  if (known) {
+    return {
+      title: isArabic ? `فتح ${known.appName}` : `Open ${known.appName}`,
+      appName: known.appName,
+      actionType: kind,
+      uri: known.fallbackUrl,
+      packageName: known.packageName,
+      intentAction: 'android.intent.action.MAIN'
+    };
+  }
+
+  const slug = cleanApp.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'app';
+  const pkg = `com.android.app.${slug}`;
+  return {
+    title: cleanApp ? (isArabic ? `تشغيل تطبيق ${cleanApp}` : `Launch ${cleanApp}`) : (isArabic ? 'أمر تطبيق الهاتف' : 'Phone App Intent'),
+    appName: cleanApp || 'Android App',
+    actionType: 'open_app',
+    uri: `intent:#Intent;package=${pkg};action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;end`,
+    packageName: pkg,
+    intentAction: 'android.intent.action.MAIN'
+  };
+}
+
+export function sanitizeAgentDeepLinks(rawLinks, limit = 6) {
+  if (!Array.isArray(rawLinks)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const item of rawLinks) {
+    const rawUri = typeof item?.uri === 'string' ? item.uri.trim() : '';
+    if (!rawUri) continue;
+    try {
+      const parsed = new URL(rawUri);
+      if (!ALLOWED_DEEP_LINK_PROTOCOLS.has(parsed.protocol)) continue;
+      const uri = rawUri.slice(0, 900);
+      if (seen.has(uri)) continue;
+      seen.add(uri);
+      clean.push({
+        title: typeof item?.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 140) : parsed.hostname || uri,
+        uri,
+        appName: typeof item?.appName === 'string' ? item.appName.trim().slice(0, 60) : '',
+        packageName: typeof item?.packageName === 'string' ? item.packageName.trim().slice(0, 100) : '',
+        intentAction: typeof item?.intentAction === 'string' ? item.intentAction.trim().slice(0, 80) : '',
+        actionType: typeof item?.actionType === 'string' ? item.actionType.trim().slice(0, 40) : 'open_app'
+      });
+      if (clean.length >= limit) break;
+    } catch {
+      continue;
+    }
+  }
+  return clean;
+}
+
 export function sanitizeAgentTask(rawTask, { forFirestore = false } = {}) {
   if (!rawTask || typeof rawTask !== 'object') return null;
   const maxSteps = AGENT_MAX_STEPS;
@@ -483,8 +727,21 @@ export function sanitizeAgentTask(rawTask, { forFirestore = false } = {}) {
         toolName: typeof step.toolName === 'string' ? step.toolName.trim().slice(0, 60) : 'web_search',
         toolArgsSummary: typeof step.toolArgsSummary === 'string' ? step.toolArgsSummary.trim().slice(0, 260) : '',
         status: stepStatus,
+        progressLabel: typeof step.progressLabel === 'string' && step.progressLabel.trim()
+          ? step.progressLabel.trim().slice(0, 120)
+          : resolveAgentStepProgressLabel(step.toolName, stepStatus, 'ar'),
         resultSummary: typeof step.resultSummary === 'string' ? step.resultSummary.trim().slice(0, maxResultLen) : '',
         sources: sanitizeAgentSources(step.sources, forFirestore ? 4 : 6),
+        deepLinks: sanitizeAgentDeepLinks(step.deepLinks, forFirestore ? 4 : 6),
+        ...(typeof step.codeSnippet === 'string' && step.codeSnippet.trim()
+          ? {
+              codeSnippet: step.codeSnippet.slice(0, forFirestore ? 2500 : 8000),
+              codeLanguage: typeof step.codeLanguage === 'string' ? step.codeLanguage.slice(0, 32) : 'python'
+            }
+          : {}),
+        ...(typeof step.codeOutput === 'string' && step.codeOutput.trim()
+          ? { codeOutput: step.codeOutput.slice(0, forFirestore ? 1500 : 4000) }
+          : {}),
         createdAt: Number.isFinite(Number(step.createdAt)) ? Math.max(0, Math.floor(Number(step.createdAt))) : 0
       };
       if (typeof step.fileId === 'string' && step.fileId.trim()) {
@@ -540,18 +797,21 @@ export function formatAgentFileSize(bytes) {
 export function buildAgentSystemDirective({ maxSteps = AGENT_MAX_STEPS } = {}) {
   const safeMax = Math.max(1, Math.min(AGENT_MAX_STEPS, Math.trunc(Number(maxSteps) || AGENT_MAX_STEPS)));
   return [
-    'أنت الآن تعمل في «وضع الوكيل الذكي» (Autonomous Agent Mode).',
-    `مهمتك: فهم هدف المستخدم المعقد، تخطيط خطوات عملية متسلسلة بحد أقصى ${safeMax} خطوات، وتنفيذها بنفسك باستخدام أدوات Function Calling المتاحة فقط:`,
-    '- web_search: للبحث عبر الإنترنت (Google Search grounding) عن معلومات حديثة أو حقائق أو أرقام.',
-    '- read_url: لقراءة وتحليل محتوى رابط محدد (URL context) عندما يوجد رابط في الطلب أو في نتائج البحث.',
-    '- calculator: لإجراء الحسابات الدقيقة والنسب والمقارنات الرقمية بدلاً من التخمين.',
-    '- create_text_file: لإنشاء ملف نصي قابل للتنزيل (مثل ملخص، تقرير، خطة، CSV، أو Markdown) إذا طلب المستخدم ملفاً أو كان حفظ المخرجات كملف مفيداً.',
+    'أنت الآن تعمل في «وضع الوكيل الذكي» (Autonomous ReAct Agent Mode) بنمط التفكير والتنفيذ الحقيقي (Thought → Action → Observation).',
+    `مهمتك: تقسيم الطلب المعقد إلى خطوات متسلسلة (بحد أقصى ${safeMax} خطوات) وتنفيذ كل خطوة فعلياً باستخدام الأدوات الحقيقية المتاحة فقط:`,
+    '- web_search: أداة البحث الحي (Google Search Grounding) للبحث في الإنترنت وجلب معلومات حديثة وأسعار وروابط حقيقية.',
+    '- code_execution: أداة التنفيذ البرمجي (Python Runtime) لكتابة وتشغيل أكواد بايثون أو حل المسائل الرياضية وتحليل البيانات والجداول بدقة 100%.',
+    '- phone_deep_link: أداة أوامر الهاتف (Deep Links & Intents) لتوليد روابط مباشرة لفتح التطبيقات أو التفاعل معها (مثل واتساب wa.me، يوتيوب، خرائط جوجل، الاتصال tel:، الرسائل، تيليجرام).',
+    '- read_url: لقراءة وتحليل محتوى رابط محدد (URL Context).',
+    '- calculator: للحسابات السريعة البسيطة.',
+    '- create_text_file: لإنشاء ملف نصي قابل للتنزيل (مثل ملخص، تقرير، CSV، JSON، أو Markdown).',
     '',
-    'قواعد صارمة لتنفيذ المهمة:',
-    '1. في كل استدعاء لأداة، املأ المعامل plan_step بوصف واضح ومختصر بالعربية يوضح خطتك ولماذا تنفذ هذه الخطوة.',
-    '2. لا تستهلك خطوات بلا فائدة ولا تكرر نفس الاستعلام إذا حصلت على النتيجة.',
-    `3. الحد الأقصى للمهمة هو ${safeMax} خطوات فقط. إذا اقتربت من الحد، اختتم بجمع النتائج اللازمة.`,
-    '4. لا تختلق روابط أو أرقاماً أو نتائج أدوات لم تنفذها.',
-    '5. بعد إتمام الخطوات اللازمة، قدّم تقريراً نهائياً مرتباً بصيغة Markdown بالعربية يتضمن: ملخصاً تنفيذياً، النتائج والتحليل بالأرقام، المصادر الموثوقة (إن وُجدت)، وذكر الملفات المنشأة (إن وُجدت).'
+    'قواعد ReAct الصارمة للتنفيذ:',
+    '1. لا تكتفِ بالتخطيط النظري؛ نفّذ الأدوات فعلياً خطوة بخطوة واستخدم المخرجات الحقيقية (Observations) لتوجيه الخطوة التالية.',
+    '2. في كل استدعاء لأداة، املأ المعامل plan_step بوصف دقيق بالعربية يوضح ما تفكر في فعله ولماذا.',
+    '3. عند وجود حسابات متعددة الخطوات أو تحليل بيانات أو خوارزميات، فضّل استخدام code_execution لتشغيل الكود والحصول على النتيجة الفعلية.',
+    '4. عندما يطلب المستخدم فتح تطبيق أو إرسال رسالة واتساب أو البحث على خرائط جوجل أو يوتيوب أو إجراء اتصال، استدعِ phone_deep_link لتوليد الرابط المباشر الفعلي.',
+    `5. الحد الأقصى للمهمة هو ${safeMax} خطوات فقط. لا تختلق أرقاماً أو روابط لم ترجعها الأدوات.`,
+    '6. بعد انتهاء الحلقات، قدّم تقريراً نهائياً منظماً بصيغة Markdown بلغة المستخدم يتضمن النتائج الفعلية والمصادر والروابط المباشرة (إن وُجدت).'
   ].join('\n');
 }

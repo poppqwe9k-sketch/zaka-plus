@@ -17,7 +17,7 @@
     z-index: 80;
     top: 0;
     bottom: 0;
-    left: 0;
+    inset-inline-start: 0;
     width: min(310px, 88vw);
     max-width: 88vw;
     height: 100vh;
@@ -30,7 +30,13 @@
     transition: transform 220ms ease, visibility 220ms ease;
   }
 
-  .chat-sidebar.sidebar-visible {
+  [dir="rtl"] .chat-sidebar {
+    transform: translateX(103%);
+  }
+
+  .chat-sidebar.sidebar-visible,
+  [dir="rtl"] .chat-sidebar.sidebar-visible,
+  [dir="ltr"] .chat-sidebar.sidebar-visible {
     visibility: visible;
     pointer-events: auto;
     transform: translateX(0);
@@ -1123,6 +1129,13 @@
   background: #321f22;
 }
 
+.tts-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .tts-retry-btn {
   padding: 3px 9px;
   border: 1px solid currentColor;
@@ -1985,6 +1998,254 @@
   background: rgba(239, 68, 68, 0.12);
 }
 
+.agent-step-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.agent-progress-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.agent-progress-running {
+  border-color: rgba(79, 70, 229, 0.35);
+  background: rgba(79, 70, 229, 0.08);
+  color: #4338ca;
+}
+
+.chat-dark .agent-progress-running {
+  border-color: rgba(165, 180, 252, 0.32);
+  background: rgba(99, 102, 241, 0.16);
+  color: #c7d2fe;
+}
+
+.agent-progress-completed {
+  border-color: rgba(21, 128, 61, 0.28);
+  background: rgba(21, 128, 61, 0.08);
+  color: #166534;
+}
+
+.chat-dark .agent-progress-completed {
+  border-color: rgba(134, 239, 172, 0.28);
+  background: rgba(34, 197, 94, 0.13);
+  color: #86efac;
+}
+
+.agent-progress-error {
+  border-color: rgba(220, 38, 38, 0.32);
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+}
+
+.chat-dark .agent-progress-error {
+  border-color: rgba(252, 165, 165, 0.3);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.agent-code-panel {
+  margin-top: 6px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0f172a;
+  color: #e2e8f0;
+  max-width: 100%;
+}
+
+.chat-dark .agent-code-panel {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #070b14;
+}
+
+.agent-code-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11px;
+}
+
+.agent-code-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.agent-code-meta svg,
+.agent-code-copy-btn svg,
+.agent-deeplink-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.agent-code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.2);
+  color: #f8fafc;
+}
+
+.agent-code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f5f9;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+
+.agent-code-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.agent-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 240px;
+  color: #e2e8f0;
+  white-space: pre;
+  text-align: left;
+}
+
+.agent-code-output {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(16, 185, 129, 0.08);
+  padding: 7px 12px 9px;
+}
+
+.agent-code-output-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #6ee7b7;
+  margin-bottom: 4px;
+}
+
+.agent-code-output-pre {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #ecfdf5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+}
+
+.agent-deeplinks-section {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.agent-deeplinks-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.agent-deeplinks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.agent-deeplink-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(79, 70, 229, 0.28);
+  background: rgba(79, 70, 229, 0.06);
+  color: #3730a3;
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background .15s ease, border-color .15s ease, transform .15s ease;
+}
+
+.chat-dark .agent-deeplink-btn {
+  border-color: rgba(165, 180, 252, 0.28);
+  background: rgba(99, 102, 241, 0.14);
+  color: #e0e7ff;
+}
+
+.agent-deeplink-btn:hover {
+  border-color: #4f46e5;
+  background: rgba(79, 70, 229, 0.12);
+  transform: translateY(-1px);
+}
+
+.chat-dark .agent-deeplink-btn:hover {
+  border-color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.24);
+}
+
+.agent-deeplink-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.agent-deeplink-title {
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.agent-deeplink-pkg {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 600px) {
   .agent-timeline-header,
   .agent-timeline-list,
@@ -2002,6 +2263,11 @@
     width: 22px;
     height: 22px;
     font-size: 11px;
+  }
+
+  .agent-deeplink-btn {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 
@@ -2401,7 +2667,7 @@
 
 /* ===== Zaka agent phase 1: plan, review, credits ===== */
 .agent-plan {
-  margin: 10px 0 12px;
+  margin: 10px 14px 4px;
   padding: 10px 12px;
   border-radius: 12px;
   background: rgba(124, 92, 255, 0.06);
@@ -2420,7 +2686,7 @@
 }
 .agent-plan-item.is-done .agent-plan-mark { background: #1f9d55; color: #fff; }
 .agent-plan-item.is-active .agent-plan-mark { background: #7c5cff; color: #fff; }
-.agent-review-status { font-size: 0.85rem; margin: 6px 0 10px; opacity: 0.85; }
+.agent-review-status { font-size: 0.85rem; margin: 8px 14px 4px; opacity: 0.85; }
 .agent-review-status.is-done { color: #1f9d55; }
 .chat-dark .agent-plan { background: rgba(124, 92, 255, 0.12); border-color: rgba(124, 92, 255, 0.3); }
 

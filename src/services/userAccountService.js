@@ -16,7 +16,20 @@ import {
   where,
   writeBatch
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase.js';
+import {
+  db,
+  ensureFirestoreOnline,
+  handleFirestoreError,
+  OperationType,
+  resolvedFirebaseConfig,
+  resolvedFirestoreDatabaseId
+} from '../firebase.js';
+import {
+  createUserProfileViaRest,
+  fetchUserProfileViaRest,
+  isFirestoreOfflineError,
+  isFirestorePermissionError
+} from '../utils/firestoreResilience.js';
 import {
   buildInitialUserProfile,
   clampCredits,
@@ -87,16 +100,82 @@ export async function syncUserProfileOnSignIn(firebaseUser, options = {}) {
     ? options.preferredDisplayName.trim().slice(0, 100)
     : '';
 
-  let snap;
-  try {
-    snap = await getDoc(userRef);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-
   const now = Date.now();
   const todayKey = getLocalDateKey(new Date(now));
   const sessionKey = `${VISIT_SESSION_PREFIX}${uid}`;
+
+  let snap = null;
+  let sdkOffline = false;
+  try {
+    snap = await getDoc(userRef);
+  } catch (error) {
+    if (isFirestorePermissionError(error) || !isFirestoreOfflineError(error)) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+    const reconnected = await ensureFirestoreOnline();
+    if (reconnected) {
+      try {
+        snap = await getDoc(userRef);
+      } catch (retryError) {
+        if (isFirestorePermissionError(retryError) || !isFirestoreOfflineError(retryError)) {
+          handleFirestoreError(retryError, OperationType.GET, path);
+        }
+        sdkOffline = true;
+      }
+    } else {
+      sdkOffline = true;
+    }
+  }
+
+  if (sdkOffline && !snap) {
+    try {
+      const idToken = typeof firebaseUser.getIdToken === 'function'
+        ? await firebaseUser.getIdToken()
+        : '';
+      if (idToken && resolvedFirebaseConfig?.projectId) {
+        const restResult = await fetchUserProfileViaRest({
+          projectId: resolvedFirebaseConfig.projectId,
+          databaseId: resolvedFirestoreDatabaseId,
+          uid,
+          idToken
+        });
+        if (restResult.exists && restResult.data) {
+          return restResult.data;
+        }
+        const restBase = buildInitialUserProfile({
+          uid,
+          email: firebaseUser.email || '',
+          displayName: preferredDisplayName || firebaseUser.displayName || '',
+          now,
+          todayKey
+        });
+        await createUserProfileViaRest({
+          projectId: resolvedFirebaseConfig.projectId,
+          databaseId: resolvedFirestoreDatabaseId,
+          uid,
+          idToken,
+          profileFields: restBase
+        });
+        return restBase;
+      }
+    } catch (restError) {
+      if (isFirestorePermissionError(restError)) {
+        handleFirestoreError(restError, OperationType.GET, path);
+      }
+    }
+
+    return {
+      ...buildInitialUserProfile({
+        uid,
+        email: firebaseUser.email || '',
+        displayName: preferredDisplayName || firebaseUser.displayName || '',
+        now,
+        todayKey
+      }),
+      offlineFallback: true
+    };
+  }
+
   let alreadyLoggedSession = false;
   try {
     alreadyLoggedSession = typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1';
@@ -121,7 +200,10 @@ export async function syncUserProfileOnSignIn(firebaseUser, options = {}) {
         lastActiveAt: serverTimestamp()
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, path);
+      if (isFirestorePermissionError(error) || !isFirestoreOfflineError(error)) {
+        handleFirestoreError(error, OperationType.CREATE, path);
+      }
+      return { ...base, offlineFallback: true };
     }
 
     try {
@@ -142,8 +224,6 @@ export async function syncUserProfileOnSignIn(firebaseUser, options = {}) {
   }
 
   let updatedSnapshot = { ...existing };
-  const dailyLimit = clampDailyLimit(existing.dailyLimit);
-  const currentRemaining = clampCredits(existing.remainingCredits, dailyLimit);
   const needsDailyReset = doesHydrogenQuotaNeedReset(existing, todayKey);
   const cycleExpired = isUserProfileCycleExpired(existing, now);
 
@@ -157,7 +237,9 @@ export async function syncUserProfileOnSignIn(firebaseUser, options = {}) {
         };
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      if (isFirestorePermissionError(error) || !isFirestoreOfflineError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
     }
   }
 
@@ -183,7 +265,9 @@ export async function syncUserProfileOnSignIn(firebaseUser, options = {}) {
         sessionStorage.setItem(sessionKey, '1');
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      if (isFirestorePermissionError(error) || !isFirestoreOfflineError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
     }
 
     await recordGlobalAnalytics({ isNewUser: false, recordVisit: true });
@@ -199,7 +283,9 @@ export async function syncUserProfileOnSignIn(firebaseUser, options = {}) {
         displayName: resolvedName
       };
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      if (isFirestorePermissionError(error) || !isFirestoreOfflineError(error)) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
     }
   }
 
@@ -221,6 +307,10 @@ export function subscribeUserProfile(uid, onData, onError, onMissing) {
       }
     },
     (error) => {
+      if (isFirestoreOfflineError(error) && !isFirestorePermissionError(error)) {
+        ensureFirestoreOnline().catch(() => {});
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.GET, path);
       } catch (wrapped) {
@@ -285,6 +375,9 @@ export async function syncDailyHydrogenQuotaInFirestore(uid, currentProfile, { f
     });
     return updateFields;
   } catch (error) {
+    if (isFirestoreOfflineError(error) && !isFirestorePermissionError(error)) {
+      return null;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -353,6 +446,9 @@ export async function consumeUserCreditInFirestore(uid, currentProfile) {
       return resultFields;
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error) && !isFirestorePermissionError(error)) {
+      return null;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -381,6 +477,10 @@ export function subscribeUserChats(uid, onChats, onError) {
       onChats?.(chats);
     },
     (error) => {
+      if (isFirestoreOfflineError(error) && !isFirestorePermissionError(error)) {
+        ensureFirestoreOnline().catch(() => {});
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (wrapped) {
@@ -408,6 +508,9 @@ export async function upsertUserChatInFirestore(uid, chat, { isKnownRemote = fal
       });
       return;
     } catch (err) {
+      if (isFirestoreOfflineError(err) && !isFirestorePermissionError(err)) {
+        return;
+      }
       const code = err?.code || '';
       const msg = err instanceof Error ? err.message : String(err || '');
       if (code !== 'not-found' && !/no document to update/i.test(msg)) {
@@ -424,6 +527,9 @@ export async function upsertUserChatInFirestore(uid, chat, { isKnownRemote = fal
       updatedAt: serverTimestamp()
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error) && !isFirestorePermissionError(error)) {
+      return;
+    }
     const code = error?.code || '';
     if (!isKnownRemote && (code === 'permission-denied' || code === 'already-exists')) {
       try {
@@ -435,6 +541,9 @@ export async function upsertUserChatInFirestore(uid, chat, { isKnownRemote = fal
         });
         return;
       } catch (updateErr) {
+        if (isFirestoreOfflineError(updateErr) && !isFirestorePermissionError(updateErr)) {
+          return;
+        }
         handleFirestoreError(updateErr, OperationType.UPDATE, path);
         return;
       }
@@ -572,6 +681,9 @@ export async function recordModelUsageInFirestore(usedTierOrModel, charCount = 0
       };
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error) && !isFirestorePermissionError(error)) {
+      return null;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

@@ -19,7 +19,7 @@
 .settings-row small, .settings-column small { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .settings-item-title { font-size: 13px; }
 .settings-row select, .settings-column textarea { max-width: 58%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; color: var(--text); background: var(--surface-raised); font: inherit; font-size: 12px; }
-.settings-row select { cursor: pointer; }
+.settings-row select { cursor: pointer; flex-shrink: 0; padding-inline-start: 12px; padding-inline-end: 28px; }
 .settings-column { display: grid; gap: 5px; margin-bottom: 13px; color: var(--text); font-size: 12px; }
 .settings-column textarea { width: 100%; max-width: none; min-height: 84px; resize: vertical; line-height: 1.65; }
 .settings-row select:focus-visible, .settings-column textarea:focus-visible { outline: 3px solid #6c70f355; outline-offset: 1px; }
@@ -414,6 +414,25 @@
   color: var(--muted);
   line-height: 1.5;
 }
+.connector-live-portal-link {
+  align-self: flex-start;
+  font-size: 12px;
+  font-weight: 600;
+  color: #3b82f6;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.connector-live-portal-link:hover {
+  text-decoration: underline;
+}
+.connector-live-field-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
 .connector-live-form {
   display: flex;
   gap: 8px;
@@ -570,6 +589,11 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+.gsi-google-mark {
+  display: block;
+  width: 18px;
+  height: 18px;
 }
 .gsi-material-button-contents {
   font-weight: 500;

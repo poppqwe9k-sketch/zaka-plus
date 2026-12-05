@@ -158,7 +158,8 @@ html:has(.chat-dark), html:has(.chat-dark) body {
 .message-user .message-bubble { border-color: transparent; border-start-end-radius: 5px; background: var(--surface-hover); }
 .message-assistant .message-bubble { border-start-start-radius: 5px; }
 .message-author { margin-bottom: 5px; color: var(--muted); font-size: 11px; font-weight: 700; }
-.message-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+.message-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; unicode-bidi: plaintext; }
+.message-text-prose { unicode-bidi: plaintext; }
 .message-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .message-attachments img { width: min(220px, 55vw); max-height: 220px; object-fit: cover; border: 1px solid var(--line); border-radius: 12px; }
 .attachment-file-label { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); background: var(--surface-hover); }
@@ -208,15 +209,15 @@ html:has(.chat-dark), html:has(.chat-dark) body {
   background: rgba(255, 255, 255, 0.07);
   box-shadow: 0 10px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(236, 72, 153, 0.18);
 }
-.message-input { flex: 1; width: 100%; min-width: 0; min-height: 40px; max-height: 180px; resize: none; padding: 9px 6px; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 14px; line-height: 1.45; }
+.message-input { flex: 1; width: 100%; min-width: 0; min-height: 40px; max-height: 180px; resize: none; padding: 9px 6px; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 14px; line-height: 1.45; unicode-bidi: plaintext; }
 .message-input:focus, .message-input:focus-visible { outline: 0; }
 .message-input::placeholder { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-dark .message-input::placeholder { color: rgba(203, 213, 225, 0.62); }
 .attachment-menu-wrap { position: relative; flex: 0 0 auto; }
 .attach-button { width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface-raised); }
 .chat-dark .attach-button { background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.11); }
-.attachment-menu { position: absolute; z-index: 20; right: 0; bottom: calc(100% + 10px); width: min(230px, calc(100vw - 32px)); display: grid; gap: 3px; padding: 7px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-raised); box-shadow: 0 14px 45px #00000026; }
-.attachment-menu button { min-height: 44px; display: flex; align-items: center; gap: 11px; padding: 0 10px; border: 0; border-radius: 10px; color: var(--text); background: transparent; text-align: right; cursor: pointer; }
+.attachment-menu { position: absolute; z-index: 20; inset-inline-start: 0; bottom: calc(100% + 10px); width: min(230px, calc(100vw - 32px)); display: grid; gap: 3px; padding: 7px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-raised); box-shadow: 0 14px 45px #00000026; }
+.attachment-menu button { min-height: 44px; display: flex; align-items: center; gap: 11px; padding: 0 10px; border: 0; border-radius: 10px; color: var(--text); background: transparent; text-align: start; cursor: pointer; }
 .attachment-menu button:hover { background: var(--surface-hover); }
 .menu-option-icon { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; background: var(--surface-hover); }
 .hidden-file-input { display: none; }
@@ -239,8 +240,11 @@ html:has(.chat-dark), html:has(.chat-dark) body {
 .chat-error { margin: 0 0 10px; padding: 10px 13px; border: 1px solid #f2c7c7; border-radius: 12px; color: #a12626; background: #fff3f3; font-size: 13px; }
 .chat-dark .chat-error { border-color: #60383d; color: #ffb4ad; background: #321f22; }
 
-.chat-sidebar { position: fixed; z-index: 31; top: 0; bottom: 0; left: 0; width: min(310px, 88vw); display: flex; flex-direction: column; padding: 17px 14px 13px; border-right: 1px solid var(--line); background: var(--surface); box-shadow: 12px 0 38px #00000016; transform: translateX(-103%); transition: transform .22s ease; }
-.chat-sidebar.sidebar-visible { transform: translateX(0); }
+.chat-sidebar { position: fixed; z-index: 31; top: 0; bottom: 0; inset-inline-start: 0; width: min(310px, 88vw); display: flex; flex-direction: column; padding: 17px 14px 13px; border-inline-end: 1px solid var(--line); background: var(--surface); box-shadow: 12px 0 38px #00000016; transform: translateX(-103%); transition: transform .22s ease; }
+[dir="rtl"] .chat-sidebar { box-shadow: -12px 0 38px #00000016; transform: translateX(103%); }
+.chat-sidebar.sidebar-visible,
+[dir="rtl"] .chat-sidebar.sidebar-visible,
+[dir="ltr"] .chat-sidebar.sidebar-visible { transform: translateX(0); }
 .sidebar-backdrop { position: fixed; z-index: 30; inset: 0; border: 0; background: #11131866; backdrop-filter: blur(2px); cursor: pointer; }
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin-bottom: 19px; }
 .sidebar-brand { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 700; }
@@ -253,8 +257,8 @@ html:has(.chat-dark), html:has(.chat-dark) body {
 .chat-history { flex: 1; display: flex; flex-direction: column; gap: 4px; overflow: auto; }
 .history-entry { min-width: 0; display: flex; align-items: center; gap: 3px; border: 1px solid transparent; border-radius: 11px; }
 .history-entry:hover, .history-entry-active { background: var(--surface-hover); }
-.history-select { min-width: 0; min-height: 42px; flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border: 0; border-radius: 10px; color: var(--text); background: transparent; text-align: right; cursor: pointer; }
-.history-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-select { min-width: 0; min-height: 42px; flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border: 0; border-radius: 10px; color: var(--text); background: transparent; text-align: start; cursor: pointer; }
+.history-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
 .history-count { color: var(--muted); font-size: 10px; }
 .history-delete { margin-inline-end: 4px; opacity: 0; }
 .history-entry:hover .history-delete, .history-entry-active .history-delete, .history-delete:focus-visible { opacity: 1; }

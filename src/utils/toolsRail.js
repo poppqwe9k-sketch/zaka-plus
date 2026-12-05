@@ -4,7 +4,8 @@ export const EXCLUSIVE_COMPOSER_TOOLS = [
   'bugFixer',
   'websiteBuilder',
   'agentMode',
-  'videoMode'
+  'videoMode',
+  'phoneControl'
 ];
 
 export function selectComposerToolState(currentState = {}, toolKey = '') {
@@ -15,7 +16,8 @@ export function selectComposerToolState(currentState = {}, toolKey = '') {
     bugFixer: Boolean(currentState.bugFixer),
     websiteBuilder: Boolean(currentState.websiteBuilder),
     agentMode: Boolean(currentState.agentMode),
-    videoMode: Boolean(currentState.videoMode)
+    videoMode: Boolean(currentState.videoMode),
+    phoneControl: Boolean(currentState.phoneControl)
   };
 
   if (toolKey === 'deepThinking') {
