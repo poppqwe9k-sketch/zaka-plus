@@ -36,17 +36,16 @@
     <meta property="og:url" content="https://zaka-plus-web.poppqwe9k.workers.dev/" />
     <meta property="og:title" content="Plus AI — Fast Multilingual AI Assistant" />
     <meta property="og:description" content="Plus AI is a fast multilingual AI assistant in 40 languages for chat, voice calls, image & PDF analysis, web research, and smart coding." />
-    <meta property="og:image" content="/pwa-512x512.png?v=5" />
-    <meta property="og:image:alt" content="Plus AI Logo" />
+    <meta property="og:image" content="/logo.png?v=7" />
+    <meta property="og:image:alt" content="Plus AI four-point star logo" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Plus AI — Fast Multilingual AI Assistant" />
     <meta name="twitter:description" content="Plus AI is a fast multilingual AI assistant in 40 languages for chat, voice calls, image & PDF analysis, web research, and smart coding." />
-    <meta name="twitter:image" content="/pwa-512x512.png?v=5" />
-    <link rel="icon" href="/favicon.ico?v=5" sizes="any" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=5" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png?v=5" />
-    <link rel="manifest" href="/manifest.json?v=6" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=5" />
+    <meta name="twitter:image" content="/logo.png?v=7" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/logo.png?v=7" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/logo.png?v=7" />
+    <link rel="manifest" href="/manifest.json?v=7" />
+    <link rel="apple-touch-icon" sizes="512x512" href="/logo.png?v=7" />
     <title>Plus AI — Fast Multilingual AI Assistant</title>
     <script type="application/ld+json">
       {
@@ -71,15 +70,15 @@
           if (!('caches' in window)) return Promise.resolve();
           return caches.keys().then((keys) => Promise.all(
             keys
-              .filter((key) => key.startsWith('zaka-plus-') && key !== 'zaka-plus-v29')
+              .filter((key) => key.startsWith('zaka-plus-') && key !== 'zaka-plus-v30')
               .map((key) => caches.delete(key))
           )).catch(() => {});
         };
         clearOldAppCaches();
 
         const recoverFromStaleChunk = () => {
-          if (sessionStorage.getItem('zaka-chunk-recover-v29')) return;
-          sessionStorage.setItem('zaka-chunk-recover-v29', '1');
+          if (sessionStorage.getItem('zaka-chunk-recover-v30')) return;
+          sessionStorage.setItem('zaka-chunk-recover-v30', '1');
           clearOldAppCaches().finally(() => {
             window.location.reload();
           });
@@ -96,8 +95,8 @@
         if ('serviceWorker' in navigator) {
           const hadController = Boolean(navigator.serviceWorker.controller);
           navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (hadController && !sessionStorage.getItem('zaka-sw-reloaded-v29')) {
-              sessionStorage.setItem('zaka-sw-reloaded-v29', '1');
+            if (hadController && !sessionStorage.getItem('zaka-sw-reloaded-v30')) {
+              sessionStorage.setItem('zaka-sw-reloaded-v30', '1');
               window.location.reload();
             }
           });
