@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "dev.workers.poppqwe9k.zaka_plus_web.twa",
+    "sha256_cert_fingerprints": ["A5:10:74:14:7A:A3:7B:9F:54:0A:17:58:0B:13:1E:40:2E:44:39:22:4D:DE:B7:F3:E7:6C:9A:1C:1F:79:B3:22"]
+  }
+}]
