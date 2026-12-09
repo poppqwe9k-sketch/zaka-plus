@@ -1,33 +1,65 @@
-const CACHE_NAME = 'zaka-plus-v29';
+const SW_BUILD_VERSION = '__PLUS_AI_SW_VERSION__';
+const IS_DEV_SW = SW_BUILD_VERSION === '__PLUS_AI_SW_VERSION__';
+const CACHE_NAME = 'zaka-plus-v31';
 const APP_CACHE_PREFIX = 'zaka-plus-';
 const APP_SHELL = [
-  '/manifest.json?v=6',
+  '/manifest.json?v=7',
   '/privacy.html',
   '/terms.html',
-  '/logo.png?v=6',
+  '/logo.png?v=7',
   '/pwa-192x192.png?v=5',
   '/pwa-512x512.png?v=5',
   '/apple-touch-icon.png?v=5',
   '/favicon-32x32.png?v=5',
   '/favicon.ico?v=5'
 ];
+const PRECACHE_ASSETS = [];
 
 self.addEventListener('install', (event) => {
+  if (IS_DEV_SW) {
+    event.waitUntil(Promise.resolve());
+    return;
+  }
+  const urlsToCache = Array.from(new Set([...APP_SHELL, ...PRECACHE_ASSETS]));
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => Promise.allSettled(APP_SHELL.map((url) => cache.add(url))))
+      .then((cache) => Promise.allSettled(
+        urlsToCache.map((url) => cache.add(new Request(url, { cache: 'reload' })))
+      ))
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys
-        .filter((key) => key.startsWith(APP_CACHE_PREFIX) && key !== CACHE_NAME)
-        .map((key) => caches.delete(key))))
-      .then(() => self.clients.claim())
-  );
+  const expectedPrecacheSet = new Set(PRECACHE_ASSETS);
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter((key) => key.startsWith(APP_CACHE_PREFIX) && (IS_DEV_SW || key !== CACHE_NAME))
+        .map((key) => caches.delete(key))
+    );
+
+    if (!IS_DEV_SW && expectedPrecacheSet.size > 0) {
+      const cache = await caches.open(CACHE_NAME);
+      const cachedReqs = await cache.keys();
+      await Promise.all(
+        cachedReqs
+          .filter((req) => {
+            const reqPath = new URL(req.url).pathname;
+            return reqPath.startsWith('/assets/') && !expectedPrecacheSet.has(reqPath);
+          })
+          .map((req) => cache.delete(req))
+      );
+    }
+
+    await self.clients.claim();
+  })());
 });
 
 function resolveNavigationCacheTarget(pathname) {
@@ -43,6 +75,10 @@ function resolveNavigationCacheTarget(pathname) {
 }
 
 self.addEventListener('fetch', (event) => {
+  if (IS_DEV_SW) {
+    return;
+  }
+
   const request = event.request;
   const url = new URL(request.url);
 
@@ -53,6 +89,8 @@ self.addEventListener('fetch', (event) => {
     || url.pathname.startsWith('/__/')
     || url.pathname.startsWith('/@')
     || url.pathname.startsWith('/node_modules/')
+    || url.pathname.startsWith('/src/')
+    || url.pathname === '/sw.js'
   ) {
     return;
   }
@@ -72,8 +110,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Built files in /assets/ have a hash in their name and never change: cache-first,
-  // so the app (and the offline model code) still opens with no internet.
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.match(request).then((cached) => cached || fetch(request).then((response) => {
@@ -87,7 +123,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for unhashed source files (/src/*) so module updates never go stale.
   if (
     url.pathname.startsWith('/src/')
     || url.pathname.endsWith('.js')
@@ -117,3 +152,5 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
+
+void SW_BUILD_VERSION;

@@ -87,3 +87,155 @@
 @media (max-width: 600px) {
   .history-rename { opacity: 1; }
 }
+
+/* Auto-Update PWA Bottom Notification Bar */
+.pwa-update-banner {
+  width: 100%;
+  margin: 8px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border: 1px solid rgba(79, 70, 229, 0.32);
+  border-radius: 14px;
+  background: rgba(79, 70, 229, 0.07);
+  color: #111318;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+}
+
+.chat-dark .pwa-update-banner {
+  background: rgba(99, 102, 241, 0.13);
+  color: #f3f5f8;
+  border-color: rgba(165, 180, 252, 0.3);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+
+.pwa-update-leading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pwa-update-icon {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 9px;
+  display: inline-grid;
+  place-items: center;
+  background: rgba(79, 70, 229, 0.14);
+  color: #4f46e5;
+}
+
+.chat-dark .pwa-update-icon {
+  background: rgba(129, 140, 248, 0.22);
+  color: #c7d2fe;
+}
+
+.pwa-update-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pwa-update-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.pwa-update-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.pwa-update-subtitle {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #525866;
+}
+
+.chat-dark .pwa-update-subtitle {
+  color: #b4bccb;
+}
+
+.pwa-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.pwa-update-apply-btn {
+  min-height: 34px;
+  padding: 5px 14px;
+  border: 1px solid #4f46e5;
+  border-radius: 10px;
+  background: #4f46e5;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, transform .15s ease;
+}
+
+.pwa-update-apply-btn:hover:not(:disabled) {
+  background: #4338ca;
+  border-color: #4338ca;
+  transform: translateY(-1px);
+}
+
+.pwa-update-apply-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.pwa-update-dismiss-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.14));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #666d7a);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+
+.pwa-update-dismiss-btn:hover {
+  background: rgba(128, 128, 128, 0.14);
+  color: inherit;
+}
+
+@media (max-width: 600px) {
+  .pwa-update-banner {
+    padding: 9px 11px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .pwa-update-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .pwa-update-apply-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}
+

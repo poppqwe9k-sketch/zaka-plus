@@ -58,6 +58,7 @@ import {
   isPhoneControlCommandIntent
 } from './shared/phoneControl.js';
 import PwaInstall from './PwaInstall.jsx';
+import PwaUpdateBanner from './components/PwaUpdateBanner.jsx';
 import { ConnectorEntryVectorIcon } from './components/ConnectorBrandLogo.jsx';
 import {
   loadConnectedConnectorIds,
@@ -5163,6 +5164,7 @@ export default function App() {
           </div>
 
           <p className="composer-disclaimer">{t.disclaimer}</p>
+          <PwaUpdateBanner langCode={langMeta.code} />
           </div>
         </div>
       </main>

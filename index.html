@@ -70,15 +70,15 @@
           if (!('caches' in window)) return Promise.resolve();
           return caches.keys().then((keys) => Promise.all(
             keys
-              .filter((key) => key.startsWith('zaka-plus-') && key !== 'zaka-plus-v30')
+              .filter((key) => key.startsWith('zaka-plus-') && key !== 'zaka-plus-v31')
               .map((key) => caches.delete(key))
           )).catch(() => {});
         };
         clearOldAppCaches();
 
         const recoverFromStaleChunk = () => {
-          if (sessionStorage.getItem('zaka-chunk-recover-v30')) return;
-          sessionStorage.setItem('zaka-chunk-recover-v30', '1');
+          if (sessionStorage.getItem('zaka-chunk-recover-v31')) return;
+          sessionStorage.setItem('zaka-chunk-recover-v31', '1');
           clearOldAppCaches().finally(() => {
             window.location.reload();
           });
@@ -93,13 +93,6 @@
         }, true);
 
         if ('serviceWorker' in navigator) {
-          const hadController = Boolean(navigator.serviceWorker.controller);
-          navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (hadController && !sessionStorage.getItem('zaka-sw-reloaded-v30')) {
-              sessionStorage.setItem('zaka-sw-reloaded-v30', '1');
-              window.location.reload();
-            }
-          });
           navigator.serviceWorker.getRegistrations().then((regs) => {
             regs.forEach((reg) => {
               const scriptUrl = reg.active?.scriptURL

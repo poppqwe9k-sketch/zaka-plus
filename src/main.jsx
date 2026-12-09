@@ -6,6 +6,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+import { initPwaAutoUpdater } from './utils/pwaUpdater.js';
 
 if (typeof window !== 'undefined') {
   window.gm_authFailure = () => {
@@ -69,12 +70,13 @@ function launchRequestedMode() {
 
 launchRequestedMode();
 
-if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js?v=28')
-      .then((reg) => reg.update().catch(() => {}))
-      .catch((error) => {
-        console.error('Service worker registration failed:', error);
-      });
-  });
+if (typeof window !== 'undefined' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  const startUpdater = () => {
+    initPwaAutoUpdater({ swUrl: '/sw.js', checkIntervalMs: 60 * 1000 });
+  };
+  if (document.readyState === 'complete') {
+    startUpdater();
+  } else {
+    window.addEventListener('load', startUpdater, { once: true });
+  }
 }

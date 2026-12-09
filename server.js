@@ -203,6 +203,24 @@ if (isProduction) {
     server: { middlewareMode: true },
     appType: 'custom'
   });
+  app.use((req, res, next) => {
+    const reqPath = req.path || '';
+    if (
+      reqPath.startsWith('/src/')
+      || reqPath.startsWith('/@vite/')
+      || reqPath.startsWith('/@react-refresh')
+    ) {
+      const origSetHeader = res.setHeader.bind(res);
+      res.setHeader = (name, value) => {
+        if (typeof name === 'string' && name.toLowerCase() === 'cache-control') {
+          return origSetHeader(name, 'no-store, no-cache, must-revalidate');
+        }
+        return origSetHeader(name, value);
+      };
+      origSetHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    }
+    next();
+  });
   app.use(vite.middlewares);
   app.use(async (req, res, next) => {
     try {
